@@ -42,7 +42,11 @@ public sealed record ScrapeProgressUpdate(
     string CurrentTitle,
     int ValidCount,
     int InvalidCount,
-    string? LatestError = null);
+    string? LatestError = null,
+    int CatalogFound = 0,
+    int CatalogProcessed = 0,
+    int CatalogValid = 0,
+    bool CatalogTotalKnown = false);
 
 public class MediaItemInfo
 {

@@ -26,8 +26,8 @@ try
         Provider = "drtv", ItemId = id, Title = "Film " + id,
         DirectStreamUrl = "https://media.dr.dk/test.m3u8", UseRedirectEndpoint = false,
     };
-    Task<ExportSummary> Export(List<MediaItemInfo> list, bool partial, IEnumerable<string>? keys = null, IEnumerable<string>? protection = null) =>
-        LibraryExporter.SyncSourceAsync(root, "", source, list, true, true, partial, http, default, keys, protection);
+    Task<ExportSummary> Export(List<MediaItemInfo> list, bool partial, IEnumerable<string>? keys = null, IEnumerable<string>? protection = null, Action<int,int,string,int,int>? progress = null) =>
+        LibraryExporter.SyncSourceAsync(root, "", source, list, true, true, partial, http, default, keys, protection, progress);
 
     await Export(new() { Item("999"), Item("44"), Item("45") }, false);
     var stale = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[999]"));
@@ -38,10 +38,16 @@ try
     for (int round = 0; round < 3; round++)
     {
         // A new adapter on each pass proves the checkpoint does not live in adapter memory.
-        var batch = await new DrtvAdapter().ScrapeItemsAsync(source, http, default);
+        var snapshots = new List<ScrapeProgressUpdate>();
+        var batch = await new DrtvAdapter().ScrapeItemsAsync(source, http, snapshots.Add, default);
+        Assert(snapshots.Any(p => p.CatalogFound == 45 && p.CatalogTotalKnown), "Catalog count not reported");
+        Assert(snapshots.Last().CatalogProcessed == Math.Min((round + 1) * 20, 45), "Cumulative progress did not advance");
+        Assert(snapshots.Last().CatalogValid == (round < 2 ? (round + 1) * 20 : 43), "Verified count incorrect");
         Assert(batch.IsPartial == (round < 2), "Unexpected partial state");
         foreach (var item in batch.ValidItems) Assert(all.Add(item.ItemId), "Repeated item " + item.ItemId);
-        await Export(batch.ValidItems, batch.IsPartial || batch.HasUncertainErrors, batch.ValidKeys, batch.ProtectedKeys);
+        var exported = new List<int>();
+        await Export(batch.ValidItems, batch.IsPartial || batch.HasUncertainErrors, batch.ValidKeys, batch.ProtectedKeys, (done, total, title, added, removed) => exported.Add(done));
+        Assert(exported.Last() == batch.ValidItems.Count, "Export progress did not finish");
         if (round < 2) Assert(File.Exists(stale), "Partial sync deleted old title");
         source.SyncCycleKey = batch.CycleKey;
         source.SyncCatalogJson = batch.CatalogJson;

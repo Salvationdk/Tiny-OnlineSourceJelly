@@ -82,6 +82,23 @@ public class TinyOnlineSourceController : ControllerBase
         return Ok(result);
     }
 
+    [HttpPost("StartSync")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult StartSyncAll() => Ok(SyncService.StartSyncInBackground(null, _libraryManager, _logger));
+
+    [HttpPost("StartSync/{sourceId}")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult StartSyncOne([FromRoute] string sourceId)
+    {
+        if (!SafeIdRegex.IsMatch(sourceId)) return BadRequest("Ugyldigt kilde-id.");
+        return Ok(SyncService.StartSyncInBackground(sourceId, _libraryManager, _logger));
+    }
+
+    [HttpGet("Progress")]
+    [Authorize(Policy = "RequiresElevation")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public IActionResult Progress() => Ok(SyncService.GetProgress());
+
     [HttpPost("Drtv/TestLogin")]
     [Authorize(Policy = "RequiresElevation")]
     public async Task<IActionResult> TestDrtvLogin(CancellationToken cancellationToken)

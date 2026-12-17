@@ -176,6 +176,39 @@
                     </div>
                 </div>
 
+                <section id="tsjProgressPanel" style="display:none; padding:16px; margin:16px 0; border-radius:8px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.12);" aria-label="Synkroniseringsstatus">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+                        <h3 style="margin:0;">Synkroniseringsstatus</h3>
+                        <strong id="tsjProgressState" style="color:#00a4dc;" role="status">Klar</strong>
+                    </div>
+                    <div id="tsjProgressSource" style="margin-top:8px; opacity:0.85;"></div>
+                    <div id="tsjProgressPhase" style="margin-top:6px; font-weight:600;"></div>
+                    <div id="tsjProgressTitle" style="margin-top:4px; overflow-wrap:anywhere; opacity:0.85;"></div>
+                    <div id="tsjProgressBarWrap" style="margin:16px 0 4px; display:none;">
+                        <div style="display:flex; justify-content:space-between; gap:12px;">
+                            <span id="tsjProgressBarLabel">Katalog</span>
+                            <strong id="tsjProgressPercent">0 %</strong>
+                        </div>
+                        <progress id="tsjProgressBar" max="100" value="0" style="width:100%; height:12px; accent-color:#00a4dc;"></progress>
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:8px; margin:14px 0;">
+                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Fundet</div><strong id="tsjProgressFound" style="font-size:1.55em;">0</strong></div>
+                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Kontrolleret</div><strong id="tsjProgressChecked" style="font-size:1.55em;">0</strong></div>
+                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Gyldige</div><strong id="tsjProgressValid" style="font-size:1.55em;color:#81c784;">0</strong></div>
+                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Ugyldige/fejl (runde)</div><strong id="tsjProgressInvalid" style="font-size:1.55em;color:#ffb74d;">0</strong></div>
+                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Nye (runde)</div><strong id="tsjProgressAdded" style="font-size:1.55em;">0</strong></div>
+                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Fjernet (runde)</div><strong id="tsjProgressRemoved" style="font-size:1.55em;">0</strong></div>
+                    </div>
+                    <div id="tsjProgressBatch" style="margin-top:8px;"></div>
+                    <div id="tsjProgressNext" style="margin-top:4px; color:#ffb74d;"></div>
+                    <div id="tsjProgressMessage" style="margin-top:8px; overflow-wrap:anywhere;"></div>
+                    <div id="tsjProgressConnection" style="margin-top:4px; opacity:0.75;"></div>
+                    <details id="tsjProgressErrors" style="margin-top:10px;display:none;">
+                        <summary id="tsjProgressErrorSummary" style="cursor:pointer;color:#ff8a80;">Konkrete fejl</summary>
+                        <ul id="tsjProgressErrorList" style="overflow-wrap:anywhere; margin:8px 0;"></ul>
+                    </details>
+                </section>
+
                 <h3>Aktive kilder og status</h3>
                 <div id="tsjSourcesList"></div>
             </div>
@@ -187,6 +220,125 @@
                 const page = document.querySelector("#TinyOnlineSourceJellyConfigPage");
                 let currentConfig = null;
                 let initialized = false;
+                let syncBusy = false;
+                let syncStarting = false;
+                let pollActive = false;
+                let pageVisible = false;
+                let pollGeneration = 0;
+                let pollTimer = null;
+                let lastCompletedKey = "";
+                const el = id => page.querySelector("#" + id);
+                const prop = (obj, key, fallback) => {
+                    if (!obj) return fallback;
+                    const value = obj[key] ?? obj[key.charAt(0).toLowerCase() + key.slice(1)];
+                    return value == null ? fallback : value;
+                };
+                const number = value => Math.max(0, Number(value) || 0);
+                const fmt = value => number(value).toLocaleString("da-DK");
+
+                function setSyncBusy(value) {
+                    syncBusy = value;
+                    const disabled = value || syncStarting;
+                    page.querySelectorAll("#tsjSyncAllBtn, .tsj-sync-one, .tsj-toggle-one, .tsj-delete-one, #tsjAddSourceBtn, #tsjSettingsForm button[type=submit], #tsjDrtvTestLoginBtn, #tsjDrtvClearTokensBtn")
+                        .forEach(button => { button.disabled = disabled; });
+                }
+
+                function renderProgress(snapshot) {
+                    const get = (key, fallback = "") => prop(snapshot, key, fallback);
+                    const running = !!get("IsRunning", false);
+                    const completed = !!get("HasCompleted", false);
+                    const waiting = !!get("PartialSyncScheduled", false);
+                    const ok = !!get("Success", true);
+                    if (!running && !completed && !waiting && !syncStarting) { setSyncBusy(false); el("tsjProgressState").textContent = "Klar"; el("tsjProgressPhase").textContent = "Ingen aktiv synkronisering"; return; }
+                    el("tsjProgressPanel").style.display = "block";
+                    const state = running ? "Kører" : waiting ? "Venter på næste batch" : !ok ? "Afsluttet med fejl" : completed ? "Færdig" : "Starter";
+                    el("tsjProgressState").textContent = state;
+                    el("tsjProgressState").style.color = running ? "#00a4dc" : waiting ? "#ffb74d" : ok ? "#81c784" : "#ff8a80";
+                    const source = get("CurrentSourceName");
+                    el("tsjProgressSource").textContent = source ? "Kilde " + fmt(get("CurrentSourceIndex")) + "/" + fmt(get("TotalSources")) + ": " + source : "";
+                    el("tsjProgressPhase").textContent = get("Phase");
+                    el("tsjProgressTitle").textContent = get("CurrentItemTitle");
+                    el("tsjProgressFound").textContent = fmt(get("CatalogFound"));
+                    el("tsjProgressChecked").textContent = fmt(get("CatalogProcessed"));
+                    el("tsjProgressValid").textContent = fmt(get("CatalogValid"));
+                    el("tsjProgressInvalid").textContent = fmt(get("TotalInvalid"));
+                    el("tsjProgressAdded").textContent = fmt(get("TotalAdded"));
+                    el("tsjProgressRemoved").textContent = fmt(get("TotalRemoved"));
+                    const found = number(get("CatalogFound"));
+                    const checked = number(get("CatalogProcessed"));
+                    const batchTotal = number(get("TotalItems"));
+                    const exporting = !!get("IsExporting", false);
+                    const scan = get("LibraryScanPercent", null);
+                    let percent = null;
+                    let label = "Kontrol af katalog";
+                    if (running && scan !== null) {
+                        label = "Jellyfin-biblioteksscan";
+                        percent = number(scan);
+                    } else if (running && exporting && number(get("ExportTotal")) > 0) {
+                        label = "Skriver filer: " + fmt(get("ExportedItems")) + "/" + fmt(get("ExportTotal"));
+                        percent = 100 * number(get("ExportedItems")) / number(get("ExportTotal"));
+                    } else if (get("CatalogTotalKnown", false) && found > 0) {
+                        percent = checked * 100 / found;
+                        label += ": " + fmt(checked) + "/" + fmt(found);
+                    }
+                    el("tsjProgressBarWrap").style.display = percent === null ? "none" : "block";
+                    if (percent !== null) {
+                        percent = Math.min(100, Math.max(0, percent));
+                        el("tsjProgressBar").value = percent;
+                        el("tsjProgressPercent").textContent = Math.floor(percent) + " %";
+                        el("tsjProgressBarLabel").textContent = label;
+                    }
+                    el("tsjProgressBatch").textContent = exporting ? "Eksporteret " + fmt(get("ExportedItems")) + " af " + fmt(get("ExportTotal")) + " titler i denne batch." :
+                        batchTotal > 0 ? "Batch: titel " + fmt(get("CurrentItemIndex")) + " af " + fmt(batchTotal) : "";
+                    el("tsjProgressMessage").textContent = get("Message");
+                    el("tsjProgressNext").textContent = waiting && get("NextPartialSyncUtc") ? "Næste automatiske batch: " + get("NextPartialSyncUtc") : "";
+                    const errors = get("RecentErrors", []);
+                    el("tsjProgressErrors").style.display = errors.length ? "block" : "none";
+                    el("tsjProgressErrorSummary").textContent = "Konkrete fejl (" + errors.length + ")";
+                    const list = el("tsjProgressErrorList");
+                    const errorText = JSON.stringify(errors);
+                    if (list.dataset.errors !== errorText) {
+                        list.textContent = "";
+                        errors.forEach(error => { const li = document.createElement("li"); li.textContent = error; list.appendChild(li); });
+                        list.dataset.errors = errorText;
+                        if (!running && errors.length) el("tsjProgressErrors").open = true;
+                    }
+                    setSyncBusy(running);
+                    if (completed && !running && !syncStarting) {
+                        const key = get("StartedUtc") + "|" + get("FinishedUtc") + "|" + get("Message");
+                        if (key !== lastCompletedKey) {
+                            lastCompletedKey = key;
+                            loadConfig(false, true).then(() => setStatus(get("Message"), !ok));
+                        }
+                    }
+                }
+
+                function startPolling() {
+                    if (pollActive || !pageVisible) return;
+                    pollActive = true;
+                    const generation = ++pollGeneration;
+                    async function tick() {
+                        if (!pollActive || generation !== pollGeneration) return;
+                        try {
+                            const snapshot = await ApiClient.ajax({type:"GET", url:ApiClient.getUrl("TinyOnlineSource/Progress"), dataType:"json"});
+                            if (!pollActive || generation !== pollGeneration) return;
+                            if (!syncStarting) renderProgress(snapshot);
+                            el("tsjProgressConnection").textContent = "";
+                        } catch (error) {
+                            if (!pollActive || generation !== pollGeneration) return;
+                            el("tsjProgressPanel").style.display = "block";
+                            el("tsjProgressConnection").textContent = "Kan ikke hente status lige nu. Prøver igen automatisk.";
+                        }
+                        if (pollActive && generation === pollGeneration) pollTimer = setTimeout(tick, syncBusy || syncStarting ? 1000 : 3000);
+                    }
+                    tick();
+                }
+
+                function stopPolling() {
+                    pollActive = false;
+                    pollGeneration++;
+                    clearTimeout(pollTimer);
+                }
 
                 function escapeHtml(text) {
                     const div = document.createElement("div");
@@ -284,6 +436,7 @@
                     }).join("");
 
                     container.innerHTML = rows;
+                    setSyncBusy(syncBusy);
                 }
 
                 function collectFormIntoConfig() {
@@ -300,11 +453,18 @@
                     currentConfig.DrtvAccessToken = page.querySelector("#tsjDrtvAccessToken").value.trim();
                 }
 
-                function loadConfig() {
-                    Dashboard.showLoadingMsg();
+                function loadConfig(showLoading = true, statusOnly = false) {
+                    if (showLoading) Dashboard.showLoadingMsg();
                     return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        const previousToken = currentConfig && currentConfig.DrtvAccessToken || "";
                         currentConfig = config || {};
                         currentConfig.Sources = currentConfig.Sources || [];
+                        if (statusOnly) {
+                            if (el("tsjDrtvAccessToken").value === previousToken) el("tsjDrtvAccessToken").value = currentConfig.DrtvAccessToken || "";
+                            updateLoginSummary();
+                            renderSources();
+                            return;
+                        }
                         page.querySelector("#tsjServerUrl").value = currentConfig.ServerBaseUrl || "";
                         page.querySelector("#tsjOutputDir").value = currentConfig.OutputDirectory || "";
                         page.querySelector("#tsjSeparateFolders").checked = currentConfig.SeparateMoviesAndSeriesFolders !== false;
@@ -316,9 +476,9 @@
                         page.querySelector("#tsjDrtvAccessToken").value = currentConfig.DrtvAccessToken || "";
                         updateLoginSummary();
                         renderSources();
-                        Dashboard.hideLoadingMsg();
+                        if (showLoading) Dashboard.hideLoadingMsg();
                     }).catch(function (err) {
-                        Dashboard.hideLoadingMsg();
+                        if (showLoading) Dashboard.hideLoadingMsg();
                         setStatus("Kunne ikke hente konfiguration: " + (err && err.statusText ? err.statusText : err), true);
                     });
                 }
@@ -344,25 +504,36 @@
                     });
                 }
 
-                function triggerSync(sourceId) {
+                async function triggerSync(sourceId) {
+                    if (syncBusy || syncStarting) return;
                     const endpoint = sourceId
-                        ? "TinyOnlineSource/Sync/" + encodeURIComponent(sourceId)
-                        : "TinyOnlineSource/Sync";
-
-                    Dashboard.showLoadingMsg();
-                    ApiClient.ajax({
-                        type: "POST",
-                        url: ApiClient.getUrl(endpoint),
-                        dataType: "json"
-                    }).then(function (res) {
-                        Dashboard.hideLoadingMsg();
-                        const txt = res && res.Message ? res.Message : "Synkronisering gennemført.";
-                        const isError = !(res && res.Success !== false);
-                        loadConfig().then(function () { setStatus(txt, isError); });
-                    }).catch(function (err) {
-                        Dashboard.hideLoadingMsg();
-                        setStatus("Synkronisering fejlede: " + (err && err.statusText ? err.statusText : err), true);
-                    });
+                        ? "TinyOnlineSource/StartSync/" + encodeURIComponent(sourceId)
+                        : "TinyOnlineSource/StartSync";
+                    syncStarting = true;
+                    setSyncBusy(true);
+                    el("tsjProgressPanel").style.display = "block";
+                    el("tsjProgressState").textContent = "Starter";
+                    el("tsjProgressState").style.color = "#00a4dc";
+                    el("tsjProgressPhase").textContent = "Starter synkronisering...";
+                    el("tsjProgressTitle").textContent = "";
+                    el("tsjProgressMessage").textContent = "";
+                    el("tsjProgressNext").textContent = "";
+                    el("tsjProgressBatch").textContent = "";
+                    el("tsjProgressBarWrap").style.display = "none";
+                    el("tsjProgressErrors").style.display = "none";
+                    for (const id of ["Found","Checked","Valid","Invalid","Added","Removed"]) el("tsjProgress" + id).textContent = "0";
+                    el("tsjProgressPanel").scrollIntoView({block:"start",behavior:"smooth"});
+                    try {
+                        const result = await ApiClient.ajax({type:"POST", url:ApiClient.getUrl(endpoint), dataType:"json"});
+                        setStatus(prop(result, "Message", "Synkronisering startet."), !prop(result, "Success", false));
+                    } catch (err) {
+                        setStatus("Kunne ikke starte synkronisering: " + (err && err.statusText ? err.statusText : err), true);
+                    } finally {
+                        syncStarting = false;
+                        // Immediately ask the server, including when a sync was already running.
+                        stopPolling();
+                        startPolling();
+                    }
                 }
 
                 function bindEvents() {
@@ -426,7 +597,8 @@
                     });
 
                     page.querySelector("#tsjRefreshBtn").addEventListener("click", function () {
-                        loadConfig().then(function () { setStatus("Status opdateret.", false); });
+                        if (syncBusy || syncStarting) { stopPolling(); startPolling(); return; }
+                        loadConfig(false).then(function () { setStatus("Status opdateret.", false); });
                     });
 
                     page.querySelector("#tsjAddSourceBtn").addEventListener("click", function () {
@@ -497,9 +669,13 @@
                 }
 
                 page.addEventListener("pageshow", function () {
+                    pageVisible = true;
                     bindEvents();
-                    loadConfig();
+                    loadConfig(false);
+                    startPolling();
                 });
+                page.addEventListener("pagehide", () => { pageVisible = false; stopPolling(); });
+                page.addEventListener("viewhide", () => { pageVisible = false; stopPolling(); });
             })();
         </script>
     </div>

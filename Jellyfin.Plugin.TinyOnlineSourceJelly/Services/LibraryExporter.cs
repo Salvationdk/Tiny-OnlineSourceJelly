@@ -55,7 +55,8 @@ public static class LibraryExporter
         HttpClient http,
         CancellationToken cancellationToken,
         IEnumerable<string>? cycleValidKeys = null,
-        IEnumerable<string>? protectedKeys = null)
+        IEnumerable<string>? protectedKeys = null,
+        Action<int, int, string, int, int>? onProgress = null)
     {
         var summary = new ExportSummary { ValidCount = validItems.Count };
         var sep = Path.DirectorySeparatorChar;
@@ -79,8 +80,10 @@ public static class LibraryExporter
         var activeKeysThisRun = new HashSet<string>(cycleValidKeys ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
         activeKeysThisRun.UnionWith(protectedKeys ?? Enumerable.Empty<string>());
 
+        var exportedCount = 0;
         foreach (var item in validItems)
         {
+            onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
             cancellationToken.ThrowIfCancellationRequested();
 
             var streamTarget = item.UseRedirectEndpoint
@@ -132,6 +135,8 @@ public static class LibraryExporter
 
             activeKeysThisRun.Add(key);
             current[key] = exportedEntry;
+            exportedCount++;
+            onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
         }
 
         if (removeInvalid && !preserveUnseenPrevious)
@@ -145,6 +150,7 @@ public static class LibraryExporter
                 }
 
                 current.Remove(remKey);
+                onProgress?.Invoke(exportedCount, validItems.Count, "Rydder udløbne titler op", summary.AddedCount, summary.RemovedCount);
             }
         }
 

@@ -47,6 +47,15 @@ public class SyncProgressSnapshot
 
     public int TotalSources { get; set; }
 
+    public int CatalogFound { get; set; }
+    public int CatalogProcessed { get; set; }
+    public int CatalogValid { get; set; }
+    public bool CatalogTotalKnown { get; set; }
+    public bool IsExporting { get; set; }
+    public int ExportedItems { get; set; }
+    public int ExportTotal { get; set; }
+    public double? LibraryScanPercent { get; set; }
+
     public int CurrentItemIndex { get; set; }
 
     public int TotalItems { get; set; }
@@ -139,6 +148,14 @@ public static class SyncService
                 Phase = CurrentProgress.Phase,
                 CurrentSourceIndex = CurrentProgress.CurrentSourceIndex,
                 TotalSources = CurrentProgress.TotalSources,
+                CatalogFound = CurrentProgress.CatalogFound,
+                CatalogProcessed = CurrentProgress.CatalogProcessed,
+                CatalogValid = CurrentProgress.CatalogValid,
+                CatalogTotalKnown = CurrentProgress.CatalogTotalKnown,
+                IsExporting = CurrentProgress.IsExporting,
+                ExportedItems = CurrentProgress.ExportedItems,
+                ExportTotal = CurrentProgress.ExportTotal,
+                LibraryScanPercent = CurrentProgress.LibraryScanPercent,
                 CurrentItemIndex = CurrentProgress.CurrentItemIndex,
                 TotalItems = CurrentProgress.TotalItems,
                 CurrentItemTitle = CurrentProgress.CurrentItemTitle,
@@ -231,66 +248,39 @@ public static class SyncService
         ILibraryManager? libraryManager,
         ILogger? logger)
     {
-        if (logger != null)
-        {
-            LastLogger = logger;
-        }
+        // Reserve the same gate used by scheduled tasks before acknowledging a manual start.
+        if (!SyncLock.Wait(0))
+            return new SyncResultDto { Success = false, Started = false, Message = "En synkronisering kører allerede." };
 
+        ResetProgress();
+        ClearScheduledPartialTimer();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RunSyncInternalAsync(onlySourceId, libraryManager, logger, CancellationToken.None, lockAlreadyHeld: true).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogError(ex, "Uventet fejl i baggrundssynkronisering for TinyOnlineSourceJelly");
+            }
+        });
+
+        return new SyncResultDto { Success = true, Started = true, Message = "Synkronisering startet..." };
+    }
+
+    private static void ResetProgress()
+    {
         lock (ProgressLock)
         {
-            if (CurrentProgress.IsRunning)
-            {
-                return new SyncResultDto
-                {
-                    Success = false,
-                    Started = false,
-                    Message = "En synkronisering kører allerede.",
-                };
-            }
-
             CurrentProgress = new SyncProgressSnapshot
             {
                 IsRunning = true,
-                HasCompleted = false,
-                Success = true,
-                PartialSyncScheduled = false,
-                NextPartialSyncUtc = string.Empty,
                 Phase = "Starter synkronisering...",
                 Message = "Synkronisering startet...",
                 StartedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'"),
             };
         }
-
-        ClearScheduledPartialTimer();
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await RunSyncInternalAsync(onlySourceId, libraryManager, LastLogger, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                LastLogger?.LogError(ex, "Uventet fejl i baggrundssynkronisering for TinyOnlineSourceJelly");
-                UpdateProgress(p =>
-                {
-                    p.IsRunning = false;
-                    p.HasCompleted = true;
-                    p.Success = false;
-                    p.Phase = "Fejl";
-                    p.Message = $"Synkronisering fejlede: {ex.Message}";
-                    p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
-                });
-                AddRecentError(ex.Message);
-            }
-        });
-
-        return new SyncResultDto
-        {
-            Success = true,
-            Started = true,
-            Message = "Synkronisering startet...",
-        };
     }
 
     public static Task<SyncResultDto> RunSyncAsync(
@@ -304,8 +294,17 @@ public static class SyncService
         string? onlySourceId,
         ILibraryManager? libraryManager,
         ILogger? logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool lockAlreadyHeld = false)
     {
+        if (!lockAlreadyHeld)
+        {
+            if (!await SyncLock.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+                return new SyncResultDto { Success = false, Message = "En synkronisering kører allerede." };
+            ResetProgress();
+        }
+        try
+        {
         if (libraryManager != null) LastLibraryManager = libraryManager;
         var plugin = Plugin.Instance;
         if (plugin == null)
@@ -322,13 +321,6 @@ public static class SyncService
             return new SyncResultDto { Success = false, Message = "Plugin er ikke initialiseret." };
         }
 
-        if (!await SyncLock.WaitAsync(0, cancellationToken).ConfigureAwait(false))
-        {
-            return new SyncResultDto { Success = false, Message = "En synkronisering kører allerede." };
-        }
-
-        try
-        {
             var config = plugin.Configuration;
             if (string.IsNullOrWhiteSpace(config.OutputDirectory))
             {
@@ -422,6 +414,14 @@ public static class SyncService
                 {
                     p.CurrentSourceIndex = sIdx + 1;
                     p.CurrentSourceName = source.Name;
+                    p.CatalogFound = 0;
+                    p.CatalogProcessed = 0;
+                    p.CatalogValid = 0;
+                    p.CatalogTotalKnown = false;
+                    p.IsExporting = false;
+                    p.ExportedItems = 0;
+                    p.ExportTotal = 0;
+                    p.LibraryScanPercent = null;
                     p.CurrentItemIndex = 0;
                     p.TotalItems = 0;
                     p.CurrentItemTitle = string.Empty;
@@ -456,7 +456,11 @@ public static class SyncService
                                     p.CurrentItemIndex = upd.CurrentIndex;
                                     p.TotalItems = upd.TotalItems;
                                     p.CurrentItemTitle = upd.CurrentTitle;
-                                    p.TotalValid = baseValid + upd.ValidCount;
+                                    p.CatalogFound = upd.CatalogFound;
+                                    p.CatalogProcessed = upd.CatalogProcessed;
+                                    p.CatalogValid = upd.CatalogValid;
+                                    p.CatalogTotalKnown = upd.CatalogTotalKnown;
+                                    p.TotalValid = baseValid + upd.CatalogValid;
                                     p.TotalInvalid = baseInvalid + upd.InvalidCount;
                                     p.Message = upd.TotalItems > 0
                                         ? $"{source.Name}: {upd.Phase} ({upd.CurrentIndex}/{upd.TotalItems})"
@@ -482,6 +486,7 @@ public static class SyncService
                         source.InvalidCount = scraped.InvalidDetails.Count;
                         source.InvalidDetails = scraped.InvalidDetails.Take(50).ToList();
                         totalInvalidOverall += scraped.InvalidDetails.Count;
+                        UpdateProgress(p => p.TotalInvalid = totalInvalidOverall);
                         AddRecentError($"{source.Name}: {source.LastError}");
                         hadAbort = true;
                         continue;
@@ -489,6 +494,14 @@ public static class SyncService
 
                     UpdateProgress(p =>
                     {
+                        p.CatalogFound = scraped.DiscoveredTotal;
+                        p.CatalogProcessed = Math.Min(scraped.DiscoveredTotal, scraped.ProcessedIds.Count);
+                        p.CatalogValid = scraped.ValidKeys.Count;
+                        p.TotalValid = result.TotalValid + scraped.ValidKeys.Count;
+                        p.TotalInvalid = totalInvalidOverall + scraped.InvalidDetails.Count;
+                        p.IsExporting = true;
+                        p.ExportedItems = 0;
+                        p.ExportTotal = scraped.ValidItems.Count;
                         p.Phase = "Skriver .strm/.nfo/covers/undertekster...";
                         p.Message = $"{source.Name}: eksporterer {scraped.ValidItems.Count} titler...";
                     });
@@ -504,7 +517,15 @@ public static class SyncService
                         SharedHttp,
                         cancellationToken,
                         scraped.ValidKeys,
-                        scraped.ProtectedKeys).ConfigureAwait(false);
+                        scraped.ProtectedKeys,
+                        (done, total, title, added, removed) => UpdateProgress(p =>
+                        {
+                            p.ExportedItems = done;
+                            p.ExportTotal = total;
+                            p.CurrentItemTitle = title;
+                            p.TotalAdded = result.TotalAdded + added;
+                            p.TotalRemoved = result.TotalRemoved + removed;
+                        })).ConfigureAwait(false);
 
                     // Advance the durable cursor only after export and state-file commit.
                     source.SyncCycleKey = scraped.IsPartial ? scraped.CycleKey : string.Empty;
@@ -516,7 +537,9 @@ public static class SyncService
                     source.ValidCount = scraped.ValidKeys.Count;
                     if (scraped.HasUncertainErrors)
                     {
-                        source.LastError = "Kataloget kunne ikke verificeres fuldstændigt. Eksisterende titler bevaret.";
+                        var detail = scraped.ErrorMessage.Length > 0 ? scraped.ErrorMessage : scraped.InvalidDetails.FirstOrDefault();
+                        source.LastError = "Kataloget kunne ikke verificeres fuldstændigt. Eksisterende titler bevaret." + (string.IsNullOrWhiteSpace(detail) ? "" : " " + detail);
+                        AddRecentError($"{source.Name}: {source.LastError}");
                         hadAbort = true;
                     }
                     else if (scraped.IsPartial && !config.AutoResumePartialSync)
@@ -551,6 +574,7 @@ public static class SyncService
 
                     UpdateProgress(p =>
                     {
+                        p.IsExporting = false;
                         p.TotalValid = result.TotalValid;
                         p.TotalAdded = result.TotalAdded;
                         p.TotalRemoved = result.TotalRemoved;
@@ -573,13 +597,15 @@ public static class SyncService
             {
                 UpdateProgress(p =>
                 {
+                    p.IsExporting = false;
+                    p.LibraryScanPercent = 0;
                     p.Phase = "Starter Jellyfin biblioteksscan...";
                     p.Message = "Starter Jellyfin biblioteksscan...";
                 });
 
                 try
                 {
-                    await libraryManager.ValidateMediaLibrary(new Progress<double>(), cancellationToken).ConfigureAwait(false);
+                    await libraryManager.ValidateMediaLibrary(new Progress<double>(value => UpdateProgress(p => { if (p.IsRunning && p.LibraryScanPercent.HasValue) p.LibraryScanPercent = Math.Clamp(value, 0, 100); })), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -605,7 +631,7 @@ public static class SyncService
             }
             else if (hadAbort)
             {
-                result.Message = $"Delvis fejl/login påkrævet (eksisterende bibliotek bevaret). {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet.";
+                result.Message = $"Synkronisering afsluttet med fejl. {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet. Se de konkrete fejl nedenfor.";
             }
             else
             {
@@ -619,7 +645,9 @@ public static class SyncService
                 p.Success = result.Success;
                 p.PartialSyncScheduled = hasPartial;
                 p.NextPartialSyncUtc = nextRunUtcText;
-                p.Phase = hasPartial ? "Venter på partial sync" : "Færdig";
+                p.IsExporting = false;
+                p.LibraryScanPercent = null;
+                p.Phase = hasPartial ? "Venter på næste batch" : (hadAbort ? "Afsluttet med fejl" : "Færdig");
                 p.Message = result.Message;
                 p.TotalValid = result.TotalValid;
                 p.TotalAdded = result.TotalAdded;
@@ -632,12 +660,12 @@ public static class SyncService
         }
         catch (OperationCanceledException)
         {
-            UpdateProgress(p => { p.IsRunning = false; p.HasCompleted = true; p.Success = false; p.Phase = "Afbrudt"; p.Message = "Synkronisering afbrudt."; });
+            UpdateProgress(p => { p.IsRunning = false; p.HasCompleted = true; p.Success = false; p.Phase = "Afbrudt"; p.Message = "Synkronisering afbrudt."; p.IsExporting = false; p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'"); });
             throw;
         }
         catch (Exception ex)
         {
-            UpdateProgress(p => { p.IsRunning = false; p.HasCompleted = true; p.Success = false; p.Phase = "Fejl"; p.Message = ex.Message; });
+            UpdateProgress(p => { p.IsRunning = false; p.HasCompleted = true; p.Success = false; p.Phase = "Fejl"; p.Message = ex.Message; p.IsExporting = false; p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'"); });
             throw;
         }
         finally
