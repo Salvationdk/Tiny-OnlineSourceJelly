@@ -177,7 +177,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         HttpClient http,
         Action<ScrapeProgressUpdate>? onProgress,
         CancellationToken cancellationToken,
-        Action<MediaItemInfo>? onReady = null)
+        Action<MediaItemInfo>? onReady = null, IEnumerable<string>? knownIds = null)
     {
         var result = new ScrapeResult();
         var cfg = Plugin.Instance?.Configuration;
@@ -197,15 +197,16 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             OutputDirectory = cfg?.OutputDirectory, ServerBaseUrl = cfg?.ServerBaseUrl,
             UseDirectStreamUrls = cfg?.UseDirectStreamUrls, SeparateMoviesAndSeriesFolders = cfg?.SeparateMoviesAndSeriesFolders,
         });
-        var resume = string.Equals(source.SyncCycleKey, result.CycleKey, StringComparison.Ordinal);
+        var resume = knownIds == null && string.Equals(source.SyncCycleKey, result.CycleKey, StringComparison.Ordinal);
         var processed = new HashSet<string>(resume ? source.SyncProcessedIds : new List<string>(), StringComparer.OrdinalIgnoreCase);
+        if (knownIds != null) processed.UnionWith(knownIds);
         var validKeys = new HashSet<string>(resume ? source.SyncValidKeys : new List<string>(), StringComparer.Ordinal);
         var protectedKeys = new HashSet<string>(resume ? source.SyncProtectedKeys : new List<string>(), StringComparer.Ordinal);
         result.HasUncertainErrors = resume && source.SyncHadUncertainErrors;
         var pending = System.Threading.Channels.Channel.CreateUnbounded<DiscoveredItem>();
         var found = 0;
         var queued = 0;
-        var budget = batchSize > 0 ? batchSize : int.MaxValue;
+        var budget = knownIds == null && batchSize > 0 ? batchSize : int.MaxValue;
         var alreadyProcessed = new HashSet<string>(processed, StringComparer.OrdinalIgnoreCase);
         var processedInRound = 0;
         var catalogKnown = false;
@@ -2037,6 +2038,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         }
     }
 
+    internal Task<MediaItemInfo?> ReadRegisteredAsync(string id, bool episode, HttpClient http, CancellationToken token) =>
+        FetchItemMetadataAsync(new DiscoveredItem(id, episode ? MediaItemKind.Episode : MediaItemKind.Movie, null, null, null),
+            new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase), http, token);
+
     private async Task<MediaItemInfo?> FetchItemMetadataAsync(
         DiscoveredItem discovered,
         Dictionary<string, SeriesMeta?> seriesCache,
@@ -2057,8 +2062,9 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var isEpisode = type == "episode" || discovered.Kind == MediaItemKind.Episode || !string.IsNullOrWhiteSpace(showId);
 
         var fullTitle = GetString(root, "title") ?? GetString(root, "contextualTitle") ?? $"DR TV {discovered.Id}";
-        var desc = GetString(root, "description") ?? GetString(root, "shortDescription") ?? string.Empty;
-        var year = ExtractYear(root);
+        var details = SourceMetadata.Read(root);
+        var desc = details.Plot;
+        var year = details.Year;
         var cover = ResolveCoverUrl(root);
         var backdrop = ResolveBackdropUrl(root);
 
@@ -2098,7 +2104,9 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     Title = fullTitle,
                     EpisodeTitle = episodeTitle,
                     Description = desc,
-                    Year = year ?? series.Year,
+                    Year = year,
+                    Metadata = details,
+                    ShowMetadata = series.Metadata,
                     CoverUrl = cover,
                     BackdropUrl = backdrop,
                     SeriesId = series.Id,
@@ -2123,6 +2131,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             Title = fullTitle,
             Description = desc,
             Year = year,
+            Metadata = details,
             CoverUrl = cover,
             BackdropUrl = backdrop,
         };
@@ -2200,11 +2209,12 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
     {
         var id = GetString(root, "id") ?? fallbackId;
         var title = GetString(root, "title") ?? GetString(root, "contextualTitle") ?? $"DR TV Serie {id}";
-        var desc = GetString(root, "description") ?? GetString(root, "shortDescription") ?? string.Empty;
-        var year = ExtractYear(root);
+        var details = SourceMetadata.Read(root);
+        var desc = details.Plot;
+        var year = details.Year;
         var cover = ResolveCoverUrl(root);
         var backdrop = ResolveBackdropUrl(root);
-        return new SeriesMeta(id, title, desc, year, cover, backdrop);
+        return new SeriesMeta(id, title, desc, year, cover, backdrop) { Metadata = details };
     }
 
     private static string ResolveEpisodeTitle(JsonElement root, string fullTitle, string seriesTitle)
@@ -2514,7 +2524,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         return bestUrl;
     }
 
-    public sealed record SeriesMeta(string Id, string Title, string Description, int? Year, string CoverUrl, string BackdropUrl);
+    public sealed record SeriesMeta(string Id, string Title, string Description, int? Year, string CoverUrl, string BackdropUrl)
+    {
+        public SourceMetadata Metadata { get; set; } = new();
+    }
 
     private sealed record ContainerRef(string Id, SeriesMeta? ParentSeries, int? SeasonNumber);
 

@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/SourceMetadata.cs" Link="SourceMetadata.cs" />
     <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/BestHls.cs" Link="BestHls.cs" />
     <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/DrtvAdapter.cs" Link="DrtvAdapter.cs" />
     <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/IWebKildeAdapter.cs" Link="IWebKildeAdapter.cs" />

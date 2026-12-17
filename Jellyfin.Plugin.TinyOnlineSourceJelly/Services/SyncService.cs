@@ -80,7 +80,7 @@ public class SyncProgressSnapshot
     public List<string> RecentErrors { get; set; } = new List<string>();
 }
 
-public static class SyncService
+public static partial class SyncService
 {
     private static readonly SemaphoreSlim SyncLock = new SemaphoreSlim(1, 1);
     private static readonly object ProgressLock = new object();
@@ -689,6 +689,7 @@ public static class SyncService
                         p.TotalRemoved = result.TotalRemoved;
                         p.TotalInvalid = totalInvalidOverall;
                     });
+                    if (!scraped.IsPartial) source.MetadataStatus = LibraryExporter.Coverage(source);
                     plugin.SaveConfiguration();
                     if (runNextBatch)
                     {
@@ -710,7 +711,7 @@ public static class SyncService
 
             plugin.SaveConfiguration();
 
-            if (config.TriggerLibraryScan && libraryManager != null && (changedStreams || result.TotalAdded > 0 || result.TotalRemoved > 0))
+            if (config.TriggerLibraryScan && libraryManager != null && (changedStreams || (config.UpdateNfo && result.TotalValid > 0) || result.TotalAdded > 0 || result.TotalRemoved > 0))
             {
                 UpdateProgress(p =>
                 {

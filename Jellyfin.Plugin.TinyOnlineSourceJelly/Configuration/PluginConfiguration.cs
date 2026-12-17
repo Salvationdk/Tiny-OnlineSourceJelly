@@ -24,6 +24,13 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public int PartialSyncDelayMinutes { get; set; } = 5;
 
+    public bool ExtendedMetadata { get; set; } = true;
+    public bool IncludePeople { get; set; } = true;
+    public bool DownloadCovers { get; set; } = true;
+    public bool DownloadBackgrounds { get; set; } = true;
+    public bool DownloadExtras { get; set; } = true;
+    public bool UpdateNfo { get; set; } = true;
+    public bool PreserveFields { get; set; } = true;
     public bool PreferBestHls { get; set; } = true;
     public int CatalogIntervalHours { get; set; }
     public string LastFullUtc { get; set; } = "";
@@ -84,6 +91,7 @@ public class SourceEntry
 
     public List<string> FoundCategories { get; set; } = new();
     public List<string> RecentQuality { get; set; } = new();
+    public string MetadataStatus { get; set; } = "";
     public int HdCount { get; set; }
     public int FullHdCount { get; set; }
     public int QualityCount { get; set; }

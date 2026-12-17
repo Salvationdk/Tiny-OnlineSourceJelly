@@ -102,6 +102,22 @@ public class TinyOnlineSourceController : ControllerBase
         return Ok(result);
     }
 
+    [HttpGet("Registered")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult Registered([FromQuery] string q)
+    {
+        if (string.IsNullOrWhiteSpace(q) || q.Length < 2) return BadRequest();
+        return Ok(Plugin.Instance!.Configuration.Sources.SelectMany(src =>
+            LibraryExporter.RegisteredFiles(src).Where(f => Path.GetFileName(f.Base).Contains(q,StringComparison.OrdinalIgnoreCase))
+                .Select(f => new { Source = src.Id, f.Id, Title = Path.GetFileName(f.Base) + " · " + src.Name })).Take(50).ToList());
+    }
+
+    [HttpPost("Action/{mode}")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult RunAction([FromRoute] string mode, [FromServices] MediaBrowser.Controller.MediaEncoding.IMediaEncoder media,
+        [FromQuery] string? sourceId, [FromQuery] string? id) =>
+        Ok(SyncService.StartAction(mode,sourceId,id,media.EncoderPath,_libraryManager));
+
     [HttpPost("StartSync")]
     [Authorize(Policy = "RequiresElevation")]
     public IActionResult StartSyncAll() => Ok(SyncService.StartSyncInBackground(null, _libraryManager, _logger));

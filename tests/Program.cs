@@ -117,6 +117,22 @@ try
     Assert(best is {Height:1080, Kbps:2263} && !best.Playlist.Contains("low.m3u8") &&
         best.Playlist.Contains("https://media.dr.dk/a/high.m3u8") && best.Playlist.Contains("https://media.dr.dk/a/sound.m3u8")
         && best.Playlist.Contains("https://media.dr.dk/sub.m3u8"), "HLS quality or audio/subtitle loss");
+    var meta = await adapter.ReadRegisteredAsync("1", false, http, default);
+    Assert(meta?.Year == 2025 && meta.Description == "Dansk & svensk", "DR year and description");
+    meta!.UseRedirectEndpoint=false; meta.DirectStreamUrl="https://media.dr.dk/test.m3u8";
+    var metadataRoot = Path.Combine(root,"metatest");
+    await LibraryExporter.SyncSourceAsync(metadataRoot,"",source,new(){meta!},true,false,true,http,default);
+    var nfo = Directory.GetFiles(metadataRoot,"*.nfo",SearchOption.AllDirectories).Single();
+    var xml = System.Xml.Linq.XElement.Load(nfo);
+    Assert(xml.Elements("genre").Count()==2 && xml.Element("actor")?.Element("role")?.Value == "Anna"
+        && xml.Element("runtime")?.Value == "45" && xml.Element("director")?.Value == "Ida", "DR details missing");
+    xml.Add(new System.Xml.Linq.XElement("custom","keep"));
+    xml.Save(nfo);
+    meta!.Metadata = new(); meta.Description = "";
+    await LibraryExporter.SyncSourceAsync(metadataRoot,"",source,new(){meta},true,false,true,http,default);
+    xml = System.Xml.Linq.XElement.Load(nfo);
+    Assert(xml.Element("custom")?.Value == "keep" && xml.Elements("genre").Count()==2 && xml.Element("plot")?.Value=="Dansk & svensk","NFO preservation");
+    Directory.Delete(metadataRoot,true);
     var shared = new SourceEntry {Name = "Shared"};
     await LibraryExporter.SyncSourceAsync(root, "", shared, new() {Item("1")}, true, false, true, http, default);
     await Export(new(), false);
@@ -168,7 +184,10 @@ sealed class MockDr : HttpMessageHandler
         else
         {
             var id = path.Split('/').Last();
-            json = JsonSerializer.Serialize(new { id, type = "movie", title = "Film " + id });
+            json = JsonSerializer.Serialize(new { id, type = "movie", title = "Film " + id,
+                productionYear = id=="1" ? 2025 : 0, longDescription = "<p>Dansk &amp; svensk</p>",
+                genres = new[]{"Drama","Krimi"}, cast = new[]{new {name="Eva",character="Anna"}},
+                directors = new[]{"Ida"},durationInSeconds=2700 });
         }
         if (path.EndsWith("/videos"))
         {

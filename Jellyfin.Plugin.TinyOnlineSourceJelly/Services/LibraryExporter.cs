@@ -35,7 +35,7 @@ public class ExportedEntry
     public string SeasonDir { get; set; } = string.Empty;
 }
 
-public static class LibraryExporter
+public static partial class LibraryExporter
 {
     private const string StateDirName = ".tinyonlinesource-state";
     private const string MoviesFolderName = "Film";
@@ -216,12 +216,13 @@ public static class LibraryExporter
         await File.WriteAllTextAsync(Path.Combine(itemDir, $"{baseName}.strm"), streamTarget, Utf8NoBom, cancellationToken).ConfigureAwait(false);
         WriteMovieNfo(Path.Combine(itemDir, $"{baseName}.nfo"), sourceName, item);
 
-        if (!string.IsNullOrWhiteSpace(item.CoverUrl))
+        await LogoAsync(itemDir,item.Metadata,http,cancellationToken).ConfigureAwait(false);
+        if (Options.DownloadCovers && !string.IsNullOrWhiteSpace(item.CoverUrl))
         {
             await TryDownloadAsync(item.CoverUrl, Path.Combine(itemDir, "poster.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
         }
 
-        if (!string.IsNullOrWhiteSpace(item.BackdropUrl) &&
+        if (Options.DownloadBackgrounds && !string.IsNullOrWhiteSpace(item.BackdropUrl) &&
             !string.Equals(item.BackdropUrl, item.CoverUrl, StringComparison.OrdinalIgnoreCase))
         {
             await TryDownloadAsync(item.BackdropUrl, Path.Combine(itemDir, "fanart.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
@@ -276,12 +277,13 @@ public static class LibraryExporter
         if (writtenSeries.Add(seriesKey))
         {
             WriteTvShowNfo(Path.Combine(seriesDir, "tvshow.nfo"), sourceName, item);
-            if (!string.IsNullOrWhiteSpace(item.SeriesCoverUrl))
+            await LogoAsync(seriesDir,item.ShowMetadata,http,cancellationToken).ConfigureAwait(false);
+            if (Options.DownloadCovers && !string.IsNullOrWhiteSpace(item.SeriesCoverUrl))
             {
                 await TryDownloadAsync(item.SeriesCoverUrl, Path.Combine(seriesDir, "poster.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
             }
 
-            if (!string.IsNullOrWhiteSpace(item.SeriesBackdropUrl) &&
+            if (Options.DownloadBackgrounds && !string.IsNullOrWhiteSpace(item.SeriesBackdropUrl) &&
                 !string.Equals(item.SeriesBackdropUrl, item.SeriesCoverUrl, StringComparison.OrdinalIgnoreCase))
             {
                 await TryDownloadAsync(item.SeriesBackdropUrl, Path.Combine(seriesDir, "fanart.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
@@ -307,7 +309,7 @@ public static class LibraryExporter
         WriteEpisodeNfo(Path.Combine(seasonDir, $"{baseName}.nfo"), sourceName, item, seasonNum, epTitleClean);
 
         var thumbUrl = !string.IsNullOrWhiteSpace(item.BackdropUrl) ? item.BackdropUrl : item.CoverUrl;
-        if (!string.IsNullOrWhiteSpace(thumbUrl))
+        if (Options.DownloadExtras && !string.IsNullOrWhiteSpace(thumbUrl))
         {
             await TryDownloadAsync(thumbUrl, Path.Combine(seasonDir, $"{baseName}-thumb.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
         }
@@ -455,7 +457,64 @@ public static class LibraryExporter
     private static string ToRelativeUnixPath(string rootFull, string fullPath) =>
         Path.GetRelativePath(rootFull, fullPath).Replace('\\', '/');
 
-    private static void WriteMovieNfo(string nfoPath, string sourceName, MediaItemInfo item)
+    private static PluginConfiguration Options => Plugin.Instance?.Configuration ?? new();
+    private static void SaveNfo(string path, XDocument doc, SourceMetadata? meta, bool missingOnly = false)
+    {
+        var root = doc.Root!;
+        var cfg = Options;
+        if (File.Exists(path) && !cfg.UpdateNfo && !missingOnly) return;
+        if (meta != null && cfg.ExtendedMetadata)
+        {
+            foreach (var (tag, values) in meta.Fields)
+            {
+                if (!cfg.IncludePeople && tag is ("director" or "credits" or "producer")) continue;
+                foreach (var value in values)
+                {
+                    root.Add(new XElement(tag, value));
+                    if (tag == "premiered" && root.Name == "episodedetails") root.Add(new XElement("aired",value));
+                }
+            }
+            if (cfg.IncludePeople)
+                foreach (var (name, role) in meta.Actors)
+                    root.Add(new XElement("actor", new XElement("name", name), role == "" ? null : new XElement("role",role)));
+        }
+        root.Elements().Where(e => string.IsNullOrWhiteSpace(e.Value)).Remove();
+        if (File.Exists(path))
+        {
+            XElement old;
+            try { old = XElement.Load(path); }
+            catch (System.Xml.XmlException) { return; }
+            if (old.Name != root.Name || string.Equals(old.Element("lockdata")?.Value,"true",StringComparison.OrdinalIgnoreCase)) return;
+            foreach (var group in old.Elements().GroupBy(e => e.Name))
+            {
+                if (group.Key == "uniqueid")
+                {
+                    foreach (var id in group.Where(e => (string?)e.Attribute("type") != "tinyonlinesource")) root.Add(new XElement(id));
+                    continue;
+                }
+                if (missingOnly && group.Any(e => !string.IsNullOrWhiteSpace(e.Value)))
+                    root.Elements(group.Key).Remove();
+                if (!root.Elements(group.Key).Any() && (missingOnly || cfg.PreserveFields || group.Key.LocalName is "playcount" or "resume" or "watched" or "lastplayed" or "lockdata"))
+                    root.Add(group.Select(e => new XElement(e)));
+            }
+        }
+        var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            doc.Save(tmp);
+            File.Move(tmp,path,true);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    private static async Task LogoAsync(string directory, SourceMetadata metadata, HttpClient http, CancellationToken token)
+    {
+        if (Options.DownloadExtras && new DrtvAdapter().IsAllowedStreamHost(metadata.Logo) &&
+            Uri.TryCreate(metadata.Logo, UriKind.Absolute, out var uri) && uri.AbsolutePath.EndsWith(".png",StringComparison.OrdinalIgnoreCase))
+            await TryDownloadAsync(metadata.Logo, Path.Combine(directory,"logo.png"),http,false,token).ConfigureAwait(false);
+    }
+
+    private static void WriteMovieNfo(string nfoPath, string sourceName, MediaItemInfo item, bool missingOnly = false)
     {
         var doc = new XDocument(
             new XDeclaration("1.0", "utf-8", "yes"),
@@ -471,11 +530,10 @@ public static class LibraryExporter
                     new XAttribute("default", "true"),
                     $"{item.Provider}:{item.ItemId}")));
 
-        using var stream = File.Create(nfoPath);
-        doc.Save(stream);
+        SaveNfo(nfoPath, doc, item.Metadata, missingOnly);
     }
 
-    private static void WriteTvShowNfo(string nfoPath, string sourceName, MediaItemInfo item)
+    private static void WriteTvShowNfo(string nfoPath, string sourceName, MediaItemInfo item, bool missingOnly = false)
     {
         var seriesId = string.IsNullOrWhiteSpace(item.SeriesId) ? item.SeriesTitle : item.SeriesId;
         var doc = new XDocument(
@@ -492,11 +550,10 @@ public static class LibraryExporter
                     new XAttribute("default", "true"),
                     $"{item.Provider}:{seriesId}")));
 
-        using var stream = File.Create(nfoPath);
-        doc.Save(stream);
+        SaveNfo(nfoPath, doc, item.ShowMetadata, missingOnly);
     }
 
-    private static void WriteSeasonNfo(string nfoPath, int seasonNumber)
+    private static void WriteSeasonNfo(string nfoPath, int seasonNumber, bool missingOnly = false)
     {
         var title = seasonNumber == 0 ? "Ekstra" : $"Sæson {seasonNumber}";
         var doc = new XDocument(
@@ -506,11 +563,10 @@ public static class LibraryExporter
                 new XElement("seasonnumber", seasonNumber),
                 new XElement("title", title)));
 
-        using var stream = File.Create(nfoPath);
-        doc.Save(stream);
+        SaveNfo(nfoPath, doc, null, missingOnly);
     }
 
-    private static void WriteEpisodeNfo(string nfoPath, string sourceName, MediaItemInfo item, int seasonNumber, string episodeTitle)
+    private static void WriteEpisodeNfo(string nfoPath, string sourceName, MediaItemInfo item, int seasonNumber, string episodeTitle, bool missingOnly = false)
     {
         var doc = new XDocument(
             new XDeclaration("1.0", "utf-8", "yes"),
@@ -529,8 +585,7 @@ public static class LibraryExporter
                     new XAttribute("default", "true"),
                     $"{item.Provider}:{item.ItemId}")));
 
-        using var stream = File.Create(nfoPath);
-        doc.Save(stream);
+        SaveNfo(nfoPath, doc, item.Metadata, missingOnly);
     }
 
     private static async Task TryDownloadAsync(string url, string destinationPath, HttpClient http, bool expectWebVtt, CancellationToken cancellationToken)

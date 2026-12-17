@@ -80,6 +80,15 @@
                         <input id="tsjHours" type="number" is="emby-input" min="0" max="8760" value="0" />
                         <div id="tsjNextScan" class="fieldDescription"></div>
                     </div>
+                    <details style="margin:16px 0"><summary style="cursor:pointer">Metadata og billeder</summary>
+                    <label style="display:block;margin:10px 0"><input type="checkbox" id="tsjExtendedMetadata"/> Hent udvidede oplysninger fra DR</label>
+<label style="display:block;margin:10px 0"><input type="checkbox" id="tsjIncludePeople"/> Medvirkende, roller og filmhold</label>
+<label style="display:block;margin:10px 0"><input type="checkbox" id="tsjDownloadCovers"/> Hent covers</label>
+<label style="display:block;margin:10px 0"><input type="checkbox" id="tsjDownloadBackgrounds"/> Hent baggrundsbilleder</label>
+<label style="display:block;margin:10px 0"><input type="checkbox" id="tsjDownloadExtras"/> Hent PNG-logoer og episodebilleder</label>
+<label style="display:block;margin:10px 0"><input type="checkbox" id="tsjUpdateNfo"/> Opdater eksisterende NFO-filer</label>
+<label style="display:block;margin:10px 0"><input type="checkbox" id="tsjPreserveFields"/> Bevar eksisterende felter, når DR mangler oplysninger</label>
+                    </details>
                     <div class="checkboxContainer">
                         <label><input id="tsjBest" type="checkbox" /> Vælg højeste HLS-opløsning og derefter højeste bitrate</label>
                         <div class="fieldDescription">Kræver en Jellyfin-server-URL, som serveren selv kan nå. Har forrang over direkte links. Hvis kvaliteten ikke kan aflæses, bruges normal HLS. Kbps er den annoncerede båndbredde.</div>
@@ -159,6 +168,23 @@
 
                 <hr style="opacity:0.2; margin:20px 0;" />
 
+                <details style="margin:18px 0">
+                    <summary style="cursor:pointer">Opdater bibliotek og gem videoer</summary>
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0">
+                    <button is="emby-button" type="button" class="raised tsj-action" data-mode="metadata">Opdater alle metadata</button>
+<button is="emby-button" type="button" class="raised tsj-action" data-mode="missing">Udfyld manglende metadata</button>
+<button is="emby-button" type="button" class="raised tsj-action" data-mode="quality">Opdater streamkvalitet</button>
+<button is="emby-button" type="button" class="raised tsj-action" data-mode="new">Scan efter nye titler</button>
+                    </div>
+                    <div class="fieldDescription">Gælder aktive kilder. Mangelsøgning kontrollerer titel, beskrivelse, år og genre. Gem indstillinger først.</div>
+                    <h3>Gem en hel video</h3>
+                    <p>Søg blandt registrerede titler. Kun for videoer, du har ret til at gemme. Lokale MKV-filer placeres under Gemte videoer i biblioteksmappen og bevares ved oprydning.</p>
+                    <input type="search" is="emby-input" id="tsjSearchVideo" aria-label="Søg på titel" placeholder="Mindst to tegn" />
+                    <button is="emby-button" type="button" class="raised" id="tsjFindVideo">Søg</button>
+                    <select id="tsjVideoChoice" is="emby-select" aria-label="Vælg video"></select>
+                    <button is="emby-button" type="button" class="raised tsj-action" data-mode="download">Gem video i bibliotek</button>
+                    <div id="tsjSearchInfo" role="status"></div>
+                </details>
                 <h3 id="tsjEditorHeading">Tilføj ny lovlig kilde</h3>
                 <div id="tsjEditNotice" role="status"></div>
                 <div id="tsjEditWait"></div>
@@ -329,7 +355,7 @@
                     el("tsjEditWait").textContent = editing && (value || syncStarting) ? "Du kan gemme, når synkroniseringen er færdig." : "";
                     page.querySelectorAll(".tsj-edit-one, #tsjCancelEdit, #tsjNewName, #tsjNewUrl, #tsjNewProvider, #tsjNewContentType, #tsjNewMax")
                         .forEach(control => { control.disabled = savingEdit; });
-                    page.querySelectorAll("#tsjSyncAllBtn, .tsj-sync-one, .tsj-toggle-one, .tsj-delete-one, #tsjAddSourceBtn, #tsjSettingsForm button[type=submit], #tsjDrtvTestLoginBtn, #tsjDrtvClearTokensBtn")
+                    page.querySelectorAll("#tsjSyncAllBtn, .tsj-action, .tsj-sync-one, .tsj-toggle-one, .tsj-delete-one, #tsjAddSourceBtn, #tsjSettingsForm button[type=submit], #tsjDrtvTestLoginBtn, #tsjDrtvClearTokensBtn")
                         .forEach(button => { button.disabled = disabled; });
                 }
 
@@ -513,6 +539,7 @@
                                             "Fjernet: <strong>" + (src.RemovedCount || 0) + "</strong> | " +
                                             "Sidst synkroniseret: " + lastSync + nextPartial +
                                         "<br>Bedste variant valgt: " + fmt(src.QualityCount) + " · 1080p eller højere: " + fmt(src.FullHdCount) + " · 720–1079p: " + fmt(src.HdCount) + " · Seneste: " + escapeHtml(src.LastQuality || "–") +
+                                        (src.MetadataStatus ? "<div>Lokale metadata · " + escapeHtml(src.MetadataStatus) + "</div>" : "") +
                                         ((src.RecentQuality || []).length ? "<details><summary>Seneste valgte streams</summary>" + src.RecentQuality.map(x => escapeHtml(x)).join("<br>") + "</details>" : "") +
                                         ((src.FoundCategories || []).length ? "<div>Kategorilinks fundet i kilden · " + escapeHtml(src.FoundCategories.join(", ")) + "</div>" : "") +
                                         "</div>" +
@@ -545,6 +572,7 @@
                     currentConfig.TriggerLibraryScan = page.querySelector("#tsjTriggerScan").checked; currentConfig.AutoResumePartialSync = page.querySelector("#tsjAutoPartialSync").checked; currentConfig.WorkerCount = Math.max(1, Math.min(4, parseInt(el("tsjWorkers").value, 10) || 2));
                     currentConfig.PartialSyncDelayMinutes = Math.max(1, Math.min(120, parseInt(page.querySelector("#tsjPartialDelayMin").value, 10) || 5)); currentConfig.PartialSyncBatchSize = Math.max(0, Math.min(500, parseInt(el("tsjPartialBatchSize").value, 10) || 0));
                     currentConfig.CatalogIntervalHours = Math.max(0, Math.min(8760, parseInt(el("tsjHours").value, 10) || 0));
+                    for (const key of ["ExtendedMetadata","IncludePeople","DownloadCovers","DownloadBackgrounds","DownloadExtras","UpdateNfo","PreserveFields"]) currentConfig[key] = el("tsj"+key).checked;
                     currentConfig.PreferBestHls = el("tsjBest").checked;
                     currentConfig.KnownCategories = Array.from(el("tsjCats").querySelectorAll("input"), x => x.value);
                     currentConfig.ExcludedCategories = excluded();
@@ -593,6 +621,7 @@
                         page.querySelector("#tsjRemoveInvalid").checked = currentConfig.RemoveInvalidItems !== false;
                         page.querySelector("#tsjTriggerScan").checked = currentConfig.TriggerLibraryScan !== false; page.querySelector("#tsjAutoPartialSync").checked = currentConfig.AutoResumePartialSync !== false; el("tsjWorkers").value = currentConfig.WorkerCount || 2;
                         page.querySelector("#tsjPartialDelayMin").value = currentConfig.PartialSyncDelayMinutes || 5; page.querySelector("#tsjPartialBatchSize").value = currentConfig.PartialSyncBatchSize ?? 120;
+                        for (const key of ["ExtendedMetadata","IncludePeople","DownloadCovers","DownloadBackgrounds","DownloadExtras","UpdateNfo","PreserveFields"]) el("tsj"+key).checked = currentConfig[key] !== false;
                         el("tsjBest").checked = currentConfig.PreferBestHls !== false;
                         el("tsjHours").value = currentConfig.CatalogIntervalHours || 0;
                         renderCategories(currentConfig.KnownCategories || [], currentConfig.ExcludedCategories || []);
@@ -630,9 +659,9 @@
                     });
                 }
 
-                async function triggerSync(sourceId) {
+                async function triggerSync(sourceId, mode, params) {
                     if (syncBusy || syncStarting) return;
-                    const endpoint = sourceId
+                    const endpoint = mode ? "TinyOnlineSource/Action/" + mode : sourceId
                         ? "TinyOnlineSource/StartSync/" + encodeURIComponent(sourceId)
                         : "TinyOnlineSource/StartSync";
                     syncStarting = true;
@@ -650,7 +679,7 @@
                     for (const id of ["Found","Checked","Valid","Invalid","Added","Removed"]) el("tsjProgress" + id).textContent = "0";
                     el("tsjProgressPanel").scrollIntoView({block:"start",behavior:"smooth"});
                     try {
-                        const result = await ApiClient.ajax({type:"POST", url:ApiClient.getUrl(endpoint), dataType:"json"});
+                        const result = await ApiClient.ajax({type:"POST", url:ApiClient.getUrl(endpoint, params || {}), dataType:"json"});
                         setStatus(prop(result, "Message", "Synkronisering startet."), !prop(result, "Success", false));
                     } catch (err) {
                         setStatus("Kunne ikke starte synkronisering: " + (err && err.statusText ? err.statusText : err), true);
@@ -665,6 +694,26 @@
                 function bindEvents() {
                     if (initialized) return;
                     initialized = true;
+                    el("tsjFindVideo").addEventListener("click", async () => {
+                        const q = el("tsjSearchVideo").value.trim();
+                        const info = el("tsjSearchInfo");
+                        const choice = el("tsjVideoChoice");
+                        choice.replaceChildren();
+                        if (q.length < 2) { info.textContent = "Skriv mindst to tegn."; return; }
+                        info.textContent = "Søger...";
+                        try {
+                            const rows = await ApiClient.ajax({type:"GET",url:ApiClient.getUrl("TinyOnlineSource/Registered",{q}),dataType:"json"});
+                            for (const row of rows) choice.add(new Option(prop(row,"Title",""),JSON.stringify({sourceId:prop(row,"Source",""),id:prop(row,"Id","")})));
+                            info.textContent = rows.length ? "Vælg en titel. Der vises højst 50 resultater." : "Ingen registrerede titler fundet.";
+                        } catch { info.textContent = "Søgningen mislykkedes."; }
+                    });
+                    page.querySelectorAll(".tsj-action").forEach(button => button.addEventListener("click", () => {
+                        const mode = button.dataset.mode;
+                        if (mode !== "download") return triggerSync(null,mode);
+                        const choice = el("tsjVideoChoice");
+                        if (!choice.value) { el("tsjSearchInfo").textContent = "Vælg først en titel."; return; }
+                        if (window.confirm("Gem hele videoen " + choice.selectedOptions[0].text + " som MKV på serveren? Videoen kan fylde flere GB og slettes ikke automatisk.")) triggerSync(null,mode,JSON.parse(choice.value));
+                    }));
                     el("tsjFetchCats").addEventListener("click", async () => {
                         el("tsjCatInfo").textContent = "Henter kategorier...";
                         try {

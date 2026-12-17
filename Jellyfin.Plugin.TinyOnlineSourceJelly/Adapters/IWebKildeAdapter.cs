@@ -33,7 +33,7 @@ public interface IProgressAwareWebKildeAdapter : IWebKildeAdapter
         HttpClient http,
         Action<ScrapeProgressUpdate>? onProgress,
         CancellationToken cancellationToken,
-        Action<MediaItemInfo>? onReady = null);
+        Action<MediaItemInfo>? onReady = null, IEnumerable<string>? knownIds = null);
 }
 
 public sealed record ScrapeProgressUpdate(
@@ -51,6 +51,8 @@ public sealed record ScrapeProgressUpdate(
 
 public class MediaItemInfo
 {
+    public SourceMetadata Metadata { get; set; } = new();
+    public SourceMetadata ShowMetadata { get; set; } = new();
     public int Height { get; set; }
     public long Kbps { get; set; }
     public bool? IsNews { get; set; }
