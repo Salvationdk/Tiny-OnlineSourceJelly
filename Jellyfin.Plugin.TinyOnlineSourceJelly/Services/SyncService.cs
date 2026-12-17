@@ -448,11 +448,23 @@ public static class SyncService
                 try
                 {
                     ScrapeResult scraped;
+                    ExportSummary? streamed = null;
                     if (adapter is IProgressAwareWebKildeAdapter progressAdapter)
                     {
                         var baseValid = result.TotalValid;
                         var baseInvalid = totalInvalidOverall;
-                        scraped = await progressAdapter.ScrapeItemsAsync(
+                        var files = System.Threading.Channels.Channel.CreateUnbounded<MediaItemInfo>();
+                        var writer = LibraryExporter.SyncSourceAsync(config.OutputDirectory, serverBaseUrl, source,
+                            new List<MediaItemInfo>(), config.SeparateMoviesAndSeriesFolders, false, true,
+                            SharedHttp, cancellationToken, onProgress: (done, _, title, added, _) => UpdateProgress(p =>
+                            {
+                                p.ExportedItems = done;
+                                if (p.IsExporting) p.CurrentItemTitle = title;
+                                p.TotalAdded = result.TotalAdded + added;
+                            }), incoming: files.Reader);
+                        try
+                        {
+                            scraped = await progressAdapter.ScrapeItemsAsync(
                             source,
                             SharedHttp,
                             upd =>
@@ -464,11 +476,11 @@ public static class SyncService
                                     p.TotalItems = upd.TotalItems;
                                     p.CurrentItemTitle = upd.CurrentTitle;
                                     p.CatalogFound = upd.CatalogFound;
-                                    p.CatalogProcessed = upd.CatalogProcessed;
-                                    p.CatalogValid = upd.CatalogValid;
+                                    p.CatalogProcessed = Math.Max(p.CatalogProcessed, upd.CatalogProcessed);
+                                    p.CatalogValid = Math.Max(p.CatalogValid, upd.CatalogValid);
                                     p.CatalogTotalKnown = upd.CatalogTotalKnown;
-                                    p.TotalValid = baseValid + upd.CatalogValid;
-                                    p.TotalInvalid = baseInvalid + upd.InvalidCount;
+                                    p.TotalValid = baseValid + p.CatalogValid;
+                                    p.TotalInvalid = Math.Max(p.TotalInvalid, baseInvalid + upd.InvalidCount);
                                     p.Message = upd.TotalItems > 0
                                         ? $"{source.Name}: {upd.Phase} ({upd.CurrentIndex}/{upd.TotalItems})"
                                         : $"{source.Name}: {upd.Phase}";
@@ -478,7 +490,19 @@ public static class SyncService
                                     AddRecentError($"{source.Name}: {upd.LatestError}");
                                 }
                             },
-                            cancellationToken).ConfigureAwait(false);
+                            cancellationToken, item => files.Writer.TryWrite(item)).ConfigureAwait(false);
+                            UpdateProgress(p =>
+                            {
+                                p.IsExporting = true;
+                                p.ExportTotal = scraped.ValidItems.Count;
+                                p.Phase = "Skriver de sidste filer...";
+                            });
+                        }
+                        finally
+                        {
+                            files.Writer.TryComplete();
+                            streamed = await writer.ConfigureAwait(false);
+                        }
                     }
                     else
                     {
@@ -507,7 +531,7 @@ public static class SyncService
                         p.TotalValid = result.TotalValid + scraped.ValidKeys.Count;
                         p.TotalInvalid = totalInvalidOverall + scraped.InvalidDetails.Count;
                         p.IsExporting = true;
-                        p.ExportedItems = 0;
+                        p.ExportedItems = streamed?.ValidCount ?? 0;
                         p.ExportTotal = scraped.ValidItems.Count;
                         p.Phase = "Skriver .strm/.nfo/covers/undertekster...";
                         p.Message = $"{source.Name}: eksporterer {scraped.ValidItems.Count} titler...";
@@ -517,7 +541,7 @@ public static class SyncService
                         config.OutputDirectory,
                         serverBaseUrl,
                         source,
-                        scraped.ValidItems,
+                        streamed == null ? scraped.ValidItems : new List<MediaItemInfo>(),
                         config.SeparateMoviesAndSeriesFolders,
                         config.RemoveInvalidItems,
                         preserveUnseenPrevious: scraped.IsPartial || scraped.HasUncertainErrors,
@@ -527,13 +551,14 @@ public static class SyncService
                         scraped.ProtectedKeys,
                         (done, total, title, added, removed) => UpdateProgress(p =>
                         {
-                            p.ExportedItems = done;
-                            p.ExportTotal = total;
+                            p.ExportedItems = streamed?.ValidCount ?? done;
+                            p.ExportTotal = scraped.ValidItems.Count;
                             p.CurrentItemTitle = title;
-                            p.TotalAdded = result.TotalAdded + added;
+                            p.TotalAdded = result.TotalAdded + added + (streamed?.AddedCount ?? 0);
                             p.TotalRemoved = result.TotalRemoved + removed;
                         })).ConfigureAwait(false);
 
+                    exported.AddedCount += streamed?.AddedCount ?? 0;
                     // Advance the durable cursor only after export and state-file commit.
                     source.SyncCycleKey = scraped.IsPartial ? scraped.CycleKey : string.Empty;
                     source.SyncCatalogJson = scraped.IsPartial ? scraped.CatalogJson : string.Empty;

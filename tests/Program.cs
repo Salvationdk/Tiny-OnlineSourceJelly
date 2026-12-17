@@ -37,6 +37,20 @@ try
     var category = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, default);
     Assert(category.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] { "81", "82", "83" }), "Category discovery failed");
     Assert(fake.Peak == 2, "Expected two concurrent workers");
+    Assert(category.ValidItems.Single(x => x.ItemId == "81").IsNews == true, "Missing news membership");
+    Assert(category.ValidItems.Single(x => x.ItemId == "82").IsNews == false, "Unrelated movie marked as news");
+    var pipelineRoot = Path.Combine(root, "overlap");
+    var files = System.Threading.Channels.Channel.CreateUnbounded<MediaItemInfo>();
+    var writer = LibraryExporter.SyncSourceAsync(pipelineRoot, "", source, new(), true, false, true, http, default,
+        onProgress: (done, _, _, _, _) => { if (done > 0) fake.Written.TrySetResult(true); }, incoming: files.Reader);
+    fake.WaitForWriter = true;
+    var overlap = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" },
+        http, null, default, item => files.Writer.TryWrite(item));
+    files.Writer.TryComplete();
+    Assert((await writer).ValidCount == 3 && !overlap.HasUncertainErrors && fake.ObservedWrite, "Writer did not overlap discovery");
+    Assert(Directory.GetFiles(Path.Combine(pipelineRoot, "Nyheder og debat", "Film"), "*.strm", SearchOption.AllDirectories).Length == 1, "News folder mismatch");
+    Directory.Delete(pipelineRoot, true);
+    fake.WaitForWriter = false;
     config.WorkerCount = 1;
     fake.Peak = 0;
     await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, default);
@@ -87,6 +101,8 @@ finally { Directory.Delete(root, true); }
 sealed class MockDr : HttpMessageHandler
 {
     public int CatalogCalls { get; private set; }
+    public bool WaitForWriter, ObservedWrite;
+    public TaskCompletionSource<bool> Written = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public int Peak;
     private int active;
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -101,7 +117,11 @@ sealed class MockDr : HttpMessageHandler
             response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(80));
             return response;
         }
-        if (path.EndsWith("/page") && query.Contains("path=/kategorier/f&"))
+        if (WaitForWriter && path.EndsWith("/lists/abc"))
+            ObservedWrite = await Written.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        if (path.EndsWith("/page") && query.Contains("path=/kategorier/nyhederogdebat&"))
+            json = """{"items":[{"id":"81","type":"movie"}]}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/kategorier/f&"))
             json = """{"sections":[{"entries":[{"list":{"id":"abc","items":[{"item":{"id":81,"type":"movie"}}],"paging":{"page":1,"totalPages":2}}},{"link":{"path":"/drtv/liste/film"}}]}]}""";
         else if (path.EndsWith("/page") && query.Contains("path=/liste/film&"))
             json = """{"items":[{"id":"81","type":"movie"},{"itemId":"82","itemType":"program"}]}""";

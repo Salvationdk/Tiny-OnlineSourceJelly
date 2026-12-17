@@ -176,7 +176,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         SourceEntry source,
         HttpClient http,
         Action<ScrapeProgressUpdate>? onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<MediaItemInfo>? onReady = null)
     {
         var result = new ScrapeResult();
         var cfg = Plugin.Instance?.Configuration;
@@ -196,7 +197,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
         result.CycleKey = JsonSerializer.Serialize(new
         {
-            CatalogVersion = 2, source.Url, source.ContentFilter, source.MaxItems, source.Provider, source.Name,
+            CatalogVersion = 3, source.Url, source.ContentFilter, source.MaxItems, source.Provider, source.Name,
             OutputDirectory = cfg?.OutputDirectory, ServerBaseUrl = cfg?.ServerBaseUrl,
             UseDirectStreamUrls = cfg?.UseDirectStreamUrls, SeparateMoviesAndSeriesFolders = cfg?.SeparateMoviesAndSeriesFolders,
         });
@@ -205,25 +206,256 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var validKeys = new HashSet<string>(resume ? source.SyncValidKeys : new List<string>(), StringComparer.Ordinal);
         var protectedKeys = new HashSet<string>(resume ? source.SyncProtectedKeys : new List<string>(), StringComparer.Ordinal);
         result.HasUncertainErrors = resume && source.SyncHadUncertainErrors;
-        DiscoveryOutcome discoveryOutcome;
-        if (resume && !string.IsNullOrWhiteSpace(source.SyncCatalogJson))
+        var pending = System.Threading.Channels.Channel.CreateUnbounded<DiscoveredItem>();
+        var found = 0;
+        var queued = 0;
+        var budget = autoResume ? batchSize : int.MaxValue;
+        var alreadyProcessed = new HashSet<string>(processed, StringComparer.OrdinalIgnoreCase);
+        var processedInRound = 0;
+        var catalogKnown = false;
+        var roundBudget = 0;
+        const string newsPath = "/kategorier/nyhederogdebat";
+        var directNews = Uri.TryCreate(source.Url.Trim(), UriKind.Absolute, out var address)
+            && NormalizeDrPagePath(address).Equals(newsPath, StringComparison.OrdinalIgnoreCase);
+        var cached = resume && !string.IsNullOrWhiteSpace(source.SyncCatalogJson);
+        DiscoveryOutcome? throttledNews = null;
+        async Task<HashSet<string>?> NewsAsync()
         {
-            var snapshot = JsonSerializer.Deserialize<List<DiscoveredItem>>(source.SyncCatalogJson)
-                ?? throw new InvalidOperationException("Ugyldigt katalog-checkpoint");
-            discoveryOutcome = new DiscoveryOutcome(snapshot, false, null, null);
-        }
-        else
-        {
-            discoveryOutcome = await DiscoverItemsAsync(
-                source.Url.Trim(),
-                targetLimit > 0 ? targetLimit : int.MaxValue,
-                contentFilter,
-                seriesCache,
-                http,
-                (phase, found) => onProgress?.Invoke(new ScrapeProgressUpdate(phase, 0, 0, string.Empty, 0, 0, CatalogFound: found, CatalogProcessed: processed.Count, CatalogValid: validKeys.Count)),
-                cancellationToken).ConfigureAwait(false);
+            if (directNews || cached) return null;
+            try
+            {
+                var news = await DiscoverItemsAsync("https://www.dr.dk/drtv" + newsPath, int.MaxValue, "auto",
+                    new(StringComparer.OrdinalIgnoreCase), http, null, cancellationToken).ConfigureAwait(false);
+                if (news.RateLimited) { throttledNews = news; return null; }
+                if (!string.IsNullOrEmpty(news.Error)) return null;
+                return news.Items.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
         }
 
+        void Enqueue(DiscoveredItem candidate)
+        {
+            Interlocked.Increment(ref found);
+            if (queued < budget && !alreadyProcessed.Contains(candidate.Id))
+            {
+                queued++;
+                pending.Writer.TryWrite(candidate);
+            }
+        }
+        void SaveCheckpoint()
+        {
+            result.ProcessedIds = processed.ToList();
+            result.ValidKeys = validKeys.ToList();
+            result.ProtectedKeys = protectedKeys.ToList();
+        }
+
+        var progressLock = new object();
+        void Publish(ScrapeProgressUpdate update) { lock (progressLock) onProgress?.Invoke(update); }
+        void Report(ScrapeProgressUpdate update) => Publish(update with
+        {
+            CatalogFound = Volatile.Read(ref found),
+            CatalogProcessed = Math.Min(processed.Count, Volatile.Read(ref found)),
+            CatalogValid = validKeys.Count,
+            CatalogTotalKnown = catalogKnown,
+        });
+        Report(new ScrapeProgressUpdate("Henter katalog og kontrollerer titler...", 0, 0, string.Empty, 0, 0));
+        var useDirect = cfg?.UseDirectStreamUrls ?? true;
+        var workers = Math.Clamp(cfg?.WorkerCount ?? 2, 1, 4);
+        var seriesByWorker = Enumerable.Range(0, workers).Select(_ => new Dictionary<string, SeriesMeta?>(seriesCache, StringComparer.OrdinalIgnoreCase)).ToArray();
+        var seasonsByWorker = Enumerable.Range(0, workers).Select(_ => new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase)).ToArray();
+        async Task<(MediaItemInfo? Item, StreamResolution? Stream, Exception? Error)> CheckAsync(DiscoveredItem candidate, int slot)
+        {
+            try
+            {
+                var metadata = await FetchItemMetadataAsync(candidate, seriesByWorker[slot], seasonsByWorker[slot], http, cancellationToken).ConfigureAwait(false);
+                if (metadata == null || !MatchesContentFilter(metadata.Kind, contentFilter)) return (metadata, null, null);
+                var resolved = await ResolveStreamAsync(candidate.Id, http, cancellationToken).ConfigureAwait(false);
+                return (metadata, resolved, null);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                return (null, null, ex is OperationCanceledException ? new SourceRateLimitException("DR-opslag fik timeout", defaultDelay, ex) : ex);
+            }
+        }
+        var newsTask = NewsAsync();
+        async Task ConsumeAsync()
+        {
+            while (await pending.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var chunk = new List<DiscoveredItem>(workers);
+                while (chunk.Count < workers && pending.Reader.TryRead(out var next)) chunk.Add(next);
+                roundBudget = Math.Min(Volatile.Read(ref found), budget);
+                Report(new ScrapeProgressUpdate($"Kontrollerer {chunk.Count} titler", processedInRound + 1, roundBudget, chunk[0].Id, result.ValidItems.Count, result.InvalidDetails.Count));
+                var group = await Task.WhenAll(chunk.Select((candidate, index) => CheckAsync(candidate, index))).ConfigureAwait(false);
+                var news = await newsTask.ConfigureAwait(false);
+                if (throttledNews != null) return;
+                for (var slot = 0; slot < chunk.Count; slot++)
+                {
+                    var entry = chunk[slot];
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var check = group[slot];
+                    processedInRound++;
+
+                    try
+                    {
+                        Report(new ScrapeProgressUpdate(
+                            "Henter metadata...",
+                            processedInRound,
+                            roundBudget,
+                            entry.Id,
+                            result.ValidItems.Count,
+                            result.InvalidDetails.Count));
+
+                        if (check.Error != null) throw check.Error;
+                        var item = check.Item;
+                        if (item == null)
+                        {
+                            protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                            processed.Add(entry.Id);
+                            var err = $"{entry.Id}: mangler metadata";
+                            result.InvalidDetails.Add(err);
+                            Report(new ScrapeProgressUpdate("Sprang over manglende metadata", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
+                            continue;
+                        }
+
+                        if (!MatchesContentFilter(item.Kind, contentFilter))
+                        {
+                            processed.Add(entry.Id);
+                            continue;
+                        }
+
+                        var displayTitle = FormatDisplayTitle(item);
+                        Report(new ScrapeProgressUpdate(
+                            $"Tjekker stream: {displayTitle}",
+                            processedInRound,
+                            roundBudget,
+                            displayTitle,
+                            result.ValidItems.Count,
+                            result.InvalidDetails.Count));
+
+                        var stream = check.Stream!;
+                        if (!stream.Success)
+                        {
+                            if (stream.IsAuthError)
+                            {
+                                result.AbortExport = true;
+                                result.ErrorMessage = stream.Error;
+                                result.InvalidDetails.Add(stream.Error);
+                                Report(new ScrapeProgressUpdate("Login-fejl", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, stream.Error));
+                                return;
+                            }
+
+                            processed.Add(entry.Id);
+                            if (!stream.IsConfirmedUnavailable)
+                            {
+                                protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                            }
+                            var err = $"{displayTitle} ({entry.Id}): {stream.Error}";
+                            result.InvalidDetails.Add(err);
+                            Report(new ScrapeProgressUpdate($"Fejl: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
+                            continue;
+                        }
+
+                        if (!IsAllowedStreamHost(stream.StreamUrl))
+                        {
+                            protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                            processed.Add(entry.Id);
+                            var err = $"{displayTitle} ({entry.Id}): Stream-vært ikke på tilladt liste";
+                            result.InvalidDetails.Add(err);
+                            Report(new ScrapeProgressUpdate($"Afvist vært: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
+                            continue;
+                        }
+
+                        item.SubtitleUrl = stream.SubtitleUrl;
+                        item.SubtitleLanguage = "da";
+                        item.DirectStreamUrl = stream.StreamUrl;
+                        item.UseRedirectEndpoint = !useDirect;
+
+                        item.IsNews = cached ? entry.IsNews : directNews ? true : news?.Contains(entry.Id);
+                        result.ValidItems.Add(item);
+                        onReady?.Invoke(item);
+                        processed.Add(entry.Id);
+                        validKeys.Add($"{item.Provider}:{item.ItemId}");
+                        Report(new ScrapeProgressUpdate(
+                            $"Klar: {displayTitle}",
+                            processedInRound,
+                            roundBudget,
+                            displayTitle,
+                            result.ValidItems.Count,
+                            result.InvalidDetails.Count));
+                    }
+                    catch (SourceRateLimitException rlEx)
+                    {
+                        var delay = group.Select(x => x.Error).OfType<SourceRateLimitException>().Select(x => x.RetryAfter ?? defaultDelay).DefaultIfEmpty(defaultDelay).Max();
+                        result.IsPartial = true;
+                        result.RecommendedRetryDelay = delay;
+                        result.ErrorMessage = $"{rlEx.Message} – delvis synkronisering gemt.";
+                        Report(new ScrapeProgressUpdate("Kilde begrænset – venter på partial sync", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, rlEx.Message));
+                        SaveCheckpoint();
+                        return;
+                    }
+                    catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                    {
+                        processed.Add(entry.Id);
+                        result.InvalidDetails.Add($"{entry.Id}: {ex.Message}");
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        processed.Add(entry.Id);
+                        protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                        var err = $"{entry.Id}: {ex.Message}";
+                        result.InvalidDetails.Add(err);
+                        Report(new ScrapeProgressUpdate("Fejl ved opslag", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
+                    }
+                }
+            }
+        }
+
+        var consumer = ConsumeAsync();
+        DiscoveryOutcome discoveryOutcome;
+        try
+        {
+            if (resume && !string.IsNullOrWhiteSpace(source.SyncCatalogJson))
+            {
+                var snapshot = JsonSerializer.Deserialize<List<DiscoveredItem>>(source.SyncCatalogJson)
+                    ?? throw new InvalidOperationException("Ugyldigt katalog-checkpoint");
+                foreach (var entry in snapshot) Enqueue(entry);
+                discoveryOutcome = new DiscoveryOutcome(snapshot, false, null, null);
+            }
+            else
+            {
+                discoveryOutcome = await DiscoverItemsAsync(
+                    source.Url.Trim(),
+                    targetLimit > 0 ? targetLimit : int.MaxValue,
+                    contentFilter,
+                    seriesCache,
+                    http,
+                    (phase, count) => Publish(new ScrapeProgressUpdate(phase, 0, 0, string.Empty, 0, 0, CatalogFound: count)),
+                    cancellationToken, Enqueue).ConfigureAwait(false);
+            }
+
+        }
+        finally
+        {
+            pending.Writer.TryComplete();
+            try { await consumer.ConfigureAwait(false); }
+            finally { await newsTask.ConfigureAwait(false); }
+        }
+        result.DiscoveredTotal = discoveryOutcome.Items.Count;
+        if (throttledNews != null)
+        {
+            result.IsPartial = true;
+            result.RecommendedRetryDelay = throttledNews.RetryAfter ?? defaultDelay;
+            result.ErrorMessage = throttledNews.Error ?? "DR begrænser kategoriopslag.";
+            SaveCheckpoint();
+        }
+        if (result.AbortExport || result.IsPartial) return result;
+        var newsIds = await newsTask.ConfigureAwait(false);
+        if (!cached)
+        {
+            foreach (var candidate in discoveryOutcome.Items)
+                candidate.IsNews = directNews ? true : newsIds?.Contains(candidate.Id);
+        }
         // Never prune against a changing or incomplete discovery result.
         if (!discoveryOutcome.RateLimited && string.IsNullOrEmpty(discoveryOutcome.Error))
         {
@@ -235,13 +467,6 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             result.HasUncertainErrors = true;
             result.InvalidDetails.Add(discoveryOutcome.Error);
         }
-        void SaveCheckpoint()
-        {
-            result.ProcessedIds = processed.ToList();
-            result.ValidKeys = validKeys.ToList();
-            result.ProtectedKeys = protectedKeys.ToList();
-        }
-
         var discovered = discoveryOutcome.Items;
         if (!discoveryOutcome.RateLimited && string.IsNullOrEmpty(discoveryOutcome.Error))
         {
@@ -250,15 +475,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             protectedKeys.IntersectWith(discoveredKeys);
         }
         result.DiscoveredTotal = discovered.Count;
-        var catalogKnown = !discoveryOutcome.RateLimited && string.IsNullOrEmpty(discoveryOutcome.Error);
-        void Report(ScrapeProgressUpdate update) => onProgress?.Invoke(update with
-        {
-            CatalogFound = discovered.Count,
-            CatalogProcessed = Math.Min(processed.Count, discovered.Count),
-            CatalogValid = validKeys.Count,
-            CatalogTotalKnown = catalogKnown,
-        });
-        Report(new ScrapeProgressUpdate("Katalog indlæst – kontrollerer titler...", 0, 0, string.Empty, 0, 0));
+        catalogKnown = !discoveryOutcome.RateLimited && string.IsNullOrEmpty(discoveryOutcome.Error);
 
         if (discovered.Count == 0)
         {
@@ -280,170 +497,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             Report(new ScrapeProgressUpdate("Ingen titler fundet", 0, 0, string.Empty, 0, 1, emptyMsg));
             return result;
         }
-
-        var useDirect = cfg?.UseDirectStreamUrls ?? true;
-        var queue = discovered.Where(x => !processed.Contains(x.Id)).ToList();
-        var effectiveTotal = queue.Count;
-        var roundBudget = autoResume ? Math.Min(effectiveTotal, batchSize) : effectiveTotal;
-        var processedInRound = 0;
-
-        var workers = Math.Clamp(cfg?.WorkerCount ?? 2, 1, 4);
-        var seriesByWorker = Enumerable.Range(0, workers).Select(_ => new Dictionary<string, SeriesMeta?>(seriesCache, StringComparer.OrdinalIgnoreCase)).ToArray();
-        var seasonsByWorker = Enumerable.Range(0, workers).Select(_ => new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase)).ToArray();
-        async Task<(MediaItemInfo? Item, StreamResolution? Stream, Exception? Error)> CheckAsync(DiscoveredItem candidate, int slot)
+        if (discovered.Any(x => !processed.Contains(x.Id)))
         {
-            try
-            {
-                var metadata = await FetchItemMetadataAsync(candidate, seriesByWorker[slot], seasonsByWorker[slot], http, cancellationToken).ConfigureAwait(false);
-                if (metadata == null || !MatchesContentFilter(metadata.Kind, contentFilter)) return (metadata, null, null);
-                var resolved = await ResolveStreamAsync(candidate.Id, http, cancellationToken).ConfigureAwait(false);
-                return (metadata, resolved, null);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                return (null, null, ex is OperationCanceledException ? new SourceRateLimitException("DR-opslag fik timeout", defaultDelay, ex) : ex);
-            }
-        }
-        (MediaItemInfo? Item, StreamResolution? Stream, Exception? Error)[] group = [];
-        foreach (var entry in queue)
-        {
-            if (targetLimit > 0 && validKeys.Count >= targetLimit)
-            {
-                break;
-            }
-
-            if (processedInRound >= roundBudget)
-            {
-                result.IsPartial = true;
-                result.RecommendedRetryDelay = discoveryOutcome.RateLimited
-                    ? discoveryOutcome.RetryAfter ?? defaultDelay
-                    : TimeSpan.Zero;
-                result.ErrorMessage = discoveryOutcome.RateLimited ? discoveryOutcome.Error ?? "DR begrænser opslag." : string.Empty;
-                Report(new ScrapeProgressUpdate("Gemmer batch og fortsætter", processedInRound, roundBudget, string.Empty, result.ValidItems.Count, result.InvalidDetails.Count));
-                SaveCheckpoint();
-                return result;
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            var slot = processedInRound % workers;
-            if (slot == 0)
-            {
-                var count = Math.Min(workers, roundBudget - processedInRound);
-                Report(new ScrapeProgressUpdate($"Kontrollerer {count} titler parallelt", processedInRound + 1, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count));
-                group = await Task.WhenAll(queue.GetRange(processedInRound, count).Select((candidate, index) => CheckAsync(candidate, index))).ConfigureAwait(false);
-            }
-            var check = group[slot];
-            processedInRound++;
-
-            try
-            {
-                Report(new ScrapeProgressUpdate(
-                    "Henter metadata...",
-                    processedInRound,
-                    roundBudget,
-                    entry.Id,
-                    result.ValidItems.Count,
-                    result.InvalidDetails.Count));
-
-                if (check.Error != null) throw check.Error;
-                var item = check.Item;
-                if (item == null)
-                {
-                    protectedKeys.Add($"{ProviderKey}:{entry.Id}");
-                    processed.Add(entry.Id);
-                    var err = $"{entry.Id}: mangler metadata";
-                    result.InvalidDetails.Add(err);
-                    Report(new ScrapeProgressUpdate("Sprang over manglende metadata", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
-                    continue;
-                }
-
-                if (!MatchesContentFilter(item.Kind, contentFilter))
-                {
-                    processed.Add(entry.Id);
-                    continue;
-                }
-
-                var displayTitle = FormatDisplayTitle(item);
-                Report(new ScrapeProgressUpdate(
-                    $"Tjekker stream: {displayTitle}",
-                    processedInRound,
-                    roundBudget,
-                    displayTitle,
-                    result.ValidItems.Count,
-                    result.InvalidDetails.Count));
-
-                var stream = check.Stream!;
-                if (!stream.Success)
-                {
-                    if (stream.IsAuthError)
-                    {
-                        result.AbortExport = true;
-                        result.ErrorMessage = stream.Error;
-                        result.InvalidDetails.Add(stream.Error);
-                        Report(new ScrapeProgressUpdate("Login-fejl", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, stream.Error));
-                        return result;
-                    }
-
-                    processed.Add(entry.Id);
-                    if (!stream.IsConfirmedUnavailable)
-                    {
-                        protectedKeys.Add($"{ProviderKey}:{entry.Id}");
-                    }
-                    var err = $"{displayTitle} ({entry.Id}): {stream.Error}";
-                    result.InvalidDetails.Add(err);
-                    Report(new ScrapeProgressUpdate($"Fejl: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
-                    continue;
-                }
-
-                if (!IsAllowedStreamHost(stream.StreamUrl))
-                {
-                    protectedKeys.Add($"{ProviderKey}:{entry.Id}");
-                    processed.Add(entry.Id);
-                    var err = $"{displayTitle} ({entry.Id}): Stream-vært ikke på tilladt liste";
-                    result.InvalidDetails.Add(err);
-                    Report(new ScrapeProgressUpdate($"Afvist vært: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
-                    continue;
-                }
-
-                item.SubtitleUrl = stream.SubtitleUrl;
-                item.SubtitleLanguage = "da";
-                item.DirectStreamUrl = stream.StreamUrl;
-                item.UseRedirectEndpoint = !useDirect;
-
-                result.ValidItems.Add(item);
-                processed.Add(entry.Id);
-                validKeys.Add($"{item.Provider}:{item.ItemId}");
-                Report(new ScrapeProgressUpdate(
-                    $"Klar: {displayTitle}",
-                    processedInRound,
-                    roundBudget,
-                    displayTitle,
-                    result.ValidItems.Count,
-                    result.InvalidDetails.Count));
-            }
-            catch (SourceRateLimitException rlEx)
-            {
-                var delay = group.Select(x => x.Error).OfType<SourceRateLimitException>().Select(x => x.RetryAfter ?? defaultDelay).DefaultIfEmpty(defaultDelay).Max();
-                result.IsPartial = true;
-                result.RecommendedRetryDelay = delay;
-                result.ErrorMessage = $"{rlEx.Message} – delvis synkronisering gemt.";
-                Report(new ScrapeProgressUpdate("Kilde begrænset – venter på partial sync", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, rlEx.Message));
-                SaveCheckpoint();
-                return result;
-            }
-            catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
-            {
-                processed.Add(entry.Id);
-                result.InvalidDetails.Add($"{entry.Id}: {ex.Message}");
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                processed.Add(entry.Id);
-                protectedKeys.Add($"{ProviderKey}:{entry.Id}");
-                var err = $"{entry.Id}: {ex.Message}";
-                result.InvalidDetails.Add(err);
-                Report(new ScrapeProgressUpdate("Fejl ved opslag", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
-            }
+            result.IsPartial = true;
+            result.RecommendedRetryDelay = TimeSpan.Zero;
         }
 
         if (discoveryOutcome.RateLimited)
@@ -1414,8 +1471,9 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         string contentFilter,
         Dictionary<string, SeriesMeta?> seriesCache,
         HttpClient http,
-        Action<string, int>? onDiscovery,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<DiscoveredItem>? onItem = null)
+    {
     {
         var items = new List<DiscoveredItem>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1450,6 +1508,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             if (items.Count < maxItems && seenIds.Add(id))
             {
                 items.Add(new DiscoveredItem(id, kind, parentSeries, seasonNumber, episodeNumber));
+                onItem?.Invoke(items[^1]);
                 onDiscovery?.Invoke("Indekserer katalog...", items.Count);
             }
         }
@@ -1459,6 +1518,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             if (seenIds.Add(input))
             {
                 items.Add(new DiscoveredItem(input, MediaItemKind.Movie, null, null, null));
+                onItem?.Invoke(items[^1]);
             }
 
             return new DiscoveryOutcome(items, false, null, null);
@@ -2413,7 +2473,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
     private sealed record ContainerRef(string Id, SeriesMeta? ParentSeries, int? SeasonNumber);
 
-    public sealed record DiscoveredItem(string Id, MediaItemKind Kind, SeriesMeta? ParentSeries, int? SeasonNumber, int? EpisodeNumber);
+    public sealed record DiscoveredItem(string Id, MediaItemKind Kind, SeriesMeta? ParentSeries, int? SeasonNumber, int? EpisodeNumber)
+    {
+        public bool? IsNews { get; set; }
+    }
 
     private sealed record PendingList(string ListId, int NextPage, int TotalPages);
 

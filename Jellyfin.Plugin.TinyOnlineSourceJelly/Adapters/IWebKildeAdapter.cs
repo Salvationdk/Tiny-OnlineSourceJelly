@@ -32,7 +32,8 @@ public interface IProgressAwareWebKildeAdapter : IWebKildeAdapter
         SourceEntry source,
         HttpClient http,
         Action<ScrapeProgressUpdate>? onProgress,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        Action<MediaItemInfo>? onReady = null);
 }
 
 public sealed record ScrapeProgressUpdate(
@@ -50,6 +51,8 @@ public sealed record ScrapeProgressUpdate(
 
 public class MediaItemInfo
 {
+    public bool? IsNews { get; set; }
+
     public MediaItemKind Kind { get; set; } = MediaItemKind.Movie;
 
     public string Provider { get; set; } = string.Empty;

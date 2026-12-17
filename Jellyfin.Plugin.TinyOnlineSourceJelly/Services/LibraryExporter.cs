@@ -56,7 +56,8 @@ public static class LibraryExporter
         CancellationToken cancellationToken,
         IEnumerable<string>? cycleValidKeys = null,
         IEnumerable<string>? protectedKeys = null,
-        Action<int, int, string, int, int>? onProgress = null)
+        Action<int, int, string, int, int>? onProgress = null,
+        System.Threading.Channels.ChannelReader<MediaItemInfo>? incoming = null)
     {
         var summary = new ExportSummary { ValidCount = validItems.Count };
         var sep = Path.DirectorySeparatorChar;
@@ -70,7 +71,7 @@ public static class LibraryExporter
         var statePath = Path.Combine(stateDir, safeSourceFile);
 
         var previous = LoadState(statePath);
-        var otherKeys = LoadOtherSourceKeys(stateDir, statePath);
+        var otherPaths = LoadOtherSourcePaths(stateDir, statePath);
         var current = new Dictionary<string, ExportedEntry>(previous, StringComparer.Ordinal);
         var writtenSeries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var writtenSeasons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -81,7 +82,17 @@ public static class LibraryExporter
         activeKeysThisRun.UnionWith(protectedKeys ?? Enumerable.Empty<string>());
 
         var exportedCount = 0;
-        foreach (var item in validItems)
+        async IAsyncEnumerable<MediaItemInfo> ReadItems()
+        {
+            foreach (var item in validItems) yield return item;
+            if (incoming != null)
+            {
+                await foreach (var item in incoming.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                    yield return item;
+            }
+        }
+
+        await foreach (var item in ReadItems().ConfigureAwait(false))
         {
             onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
             cancellationToken.ThrowIfCancellationRequested();
@@ -95,13 +106,19 @@ public static class LibraryExporter
 
             var key = $"{item.Provider}:{item.ItemId}";
             ExportedEntry exportedEntry;
+            const string newsFolder = "Nyheder og debat";
+            previous.TryGetValue(key, out var old);
+            var news = item.IsNews ?? (old?.ItemDir.StartsWith(newsFolder + "/", StringComparison.OrdinalIgnoreCase) == true);
+            string Container(string kind) => news
+                ? (separateMoviesAndSeriesFolders ? Path.Combine(newsFolder, kind) : newsFolder)
+                : (separateMoviesAndSeriesFolders ? kind : sourceFolder);
 
             if (item.Kind == MediaItemKind.Episode && !string.IsNullOrWhiteSpace(item.SeriesTitle))
             {
                 exportedEntry = await ExportEpisodeAsync(
                     rootFull,
                     rootPrefix,
-                    separateMoviesAndSeriesFolders ? SeriesFolderName : sourceFolder,
+                    Container(SeriesFolderName),
                     source.Name,
                     item,
                     streamTarget,
@@ -115,7 +132,7 @@ public static class LibraryExporter
                 exportedEntry = await ExportMovieAsync(
                     rootFull,
                     rootPrefix,
-                    separateMoviesAndSeriesFolders ? MoviesFolderName : sourceFolder,
+                    Container(MoviesFolderName),
                     source.Name,
                     item,
                     streamTarget,
@@ -133,6 +150,10 @@ public static class LibraryExporter
                 summary.AddedCount++;
             }
 
+            // Retain the old path until a complete, verified run can safely retire it.
+            if (old != null && EntryPath(old) != EntryPath(exportedEntry))
+                current["retired:" + EntryPath(old)] = old;
+
             activeKeysThisRun.Add(key);
             current[key] = exportedEntry;
             exportedCount++;
@@ -141,10 +162,14 @@ public static class LibraryExporter
 
         if (removeInvalid && !preserveUnseenPrevious)
         {
-            var toRemove = previous.Keys.Where(k => !activeKeysThisRun.Contains(k)).ToList();
+            var retained = current.Where(pair => activeKeysThisRun.Contains(pair.Key))
+                .Select(pair => EntryPath(pair.Value)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var toRemove = current.Keys.Where(k => !activeKeysThisRun.Contains(k)).ToList();
             foreach (var remKey in toRemove)
             {
-                if (!otherKeys.Contains(remKey) && DeleteExportedEntry(rootFull, rootPrefix, previous[remKey]))
+                var path = EntryPath(current[remKey]);
+                if (!otherPaths.Contains(path) && !retained.Contains(path) &&
+                    DeleteExportedEntry(rootFull, rootPrefix, current[remKey]) && !remKey.StartsWith("retired:", StringComparison.Ordinal))
                 {
                     summary.RemovedCount++;
                 }
@@ -154,6 +179,7 @@ public static class LibraryExporter
             }
         }
 
+        summary.ValidCount = exportedCount;
         var stateJson = JsonSerializer.Serialize(current, new JsonSerializerOptions { WriteIndented = true });
         var temporaryState = statePath + ".tmp";
         await File.WriteAllTextAsync(temporaryState, stateJson, Utf8NoBom, cancellationToken).ConfigureAwait(false);
@@ -559,9 +585,11 @@ public static class LibraryExporter
         }
     }
 
-    private static HashSet<string> LoadOtherSourceKeys(string stateDir, string currentStatePath)
+    private static string EntryPath(ExportedEntry entry) => entry.ItemDir + "/" + entry.FileBase;
+
+    private static HashSet<string> LoadOtherSourcePaths(string stateDir, string currentStatePath)
     {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(stateDir))
         {
             return keys;
@@ -575,9 +603,9 @@ public static class LibraryExporter
                 continue;
             }
 
-            foreach (var k in LoadState(file).Keys)
+            foreach (var entry in LoadState(file).Values)
             {
-                keys.Add(k);
+                keys.Add(EntryPath(entry));
             }
         }
 

@@ -364,7 +364,7 @@
                         el("tsjProgressBarLabel").textContent = label;
                     }
                     el("tsjProgressBatch").textContent = exporting ? "Eksporteret " + fmt(get("ExportedItems")) + " af " + fmt(get("ExportTotal")) + " titler i denne batch." :
-                        batchTotal > 0 ? "Batch: titel " + fmt(get("CurrentItemIndex")) + " af " + fmt(batchTotal) : "";
+                        (batchTotal > 0 ? "Batch: titel " + fmt(get("CurrentItemIndex")) + " · " : "") + "Skrevet i denne batch: " + fmt(get("ExportedItems"));
                     el("tsjProgressMessage").textContent = get("Message");
                     el("tsjProgressNext").textContent = waiting && get("NextPartialSyncUtc") ? "Næste automatiske batch: " + get("NextPartialSyncUtc") : "";
                     const errors = get("RecentErrors", []);
