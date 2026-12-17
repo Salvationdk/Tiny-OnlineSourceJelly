@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -11,11 +15,25 @@ using Jellyfin.Plugin.TinyOnlineSourceJelly.Configuration;
 
 namespace Jellyfin.Plugin.TinyOnlineSourceJelly.Adapters;
 
+public sealed record DrtvLoginResult(
+    bool Success,
+    string Message,
+    bool HasRefreshToken = false,
+    string ExpiresUtc = "");
+
 public class DrtvAdapter : IWebKildeAdapter
 {
-    private const string CdnApi = "https://production-cdn.dr-massive.com/api";
-    private const string IslApi = "https://isl.dr-massive.com/api";
-    private const string DefaultParams = "device=web_browser&ff=idp%2Cldp%2Crpt&lang=da";
+    private const string PlatformApi = "https://api.drtv-platform.dr.dk/api";
+    private const string LoginBaseUrl = "https://login.dr.dk";
+    private const string OidcAuthorizeEndpoint = "https://login.dr.dk/oidc/authorize";
+    private const string OidcTokenEndpoint = "https://login.dr.dk/oidc/token";
+    private const string LoginGraphQlEndpoint = "https://login.dr.dk/graphql";
+    private const string OidcClientId = "283ba39a2cf31d3b81e922b8";
+    private const string OidcRedirectUri = "https://www.dr.dk/drtv/callback";
+    private const string OidcScope = "openid profile tracking roles offline_access";
+
+    private const string CatalogParams = "device=web_browser&ff=idp%2Cldp%2Crpt&geoLocation=dk&isDeviceAbroad=false&lang=da&segments=drtv%2Coptedin";
+    private const string VideoParams = "delivery=stream&device=web_browser&ff=idp%2Cldp%2Crpt&geoLocation=dk&lang=da";
     private const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private static readonly string[] AllowedHosts = new[]
@@ -27,13 +45,26 @@ public class DrtvAdapter : IWebKildeAdapter
         ".cloudfront.net",
     };
 
-    private static readonly Regex ItemIdRegex = new Regex(@"_(\d+)(?:[/?#]|$)", RegexOptions.Compiled);
-    private static readonly Regex HtmlSeItemRegex = new Regex(@"/drtv/se/[^""'\s<>\\]*?_(\d+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly string[] VideoResolutions = new[]
+    {
+        "HD-1080",
+        "HD-720",
+        "SD",
+    };
+
+    private static readonly Regex SafeItemIdRegex = new Regex(
+        @"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$",
+        RegexOptions.Compiled);
+
     private static readonly Regex DigitsOnlyRegex = new Regex(@"^\d+$", RegexOptions.Compiled);
+    private static readonly Regex TxIdRegex = new Regex(@"/transactions/([^/?#]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private readonly SemaphoreSlim _tokenLock = new SemaphoreSlim(1, 1);
-    private string? _cachedToken;
-    private DateTime _tokenExpiresUtc = DateTime.MinValue;
+    private string _lastConfigAccessToken = string.Empty;
+    private string _lastConfigEmail = string.Empty;
+    private string _lastConfigPassword = string.Empty;
+    private string _runtimeAccountToken = string.Empty;
+    private DateTime _runtimeTokenExpiresUtc = DateTime.MinValue;
 
     public string ProviderKey => "drtv";
 
@@ -45,7 +76,7 @@ public class DrtvAdapter : IWebKildeAdapter
         }
 
         var trimmed = url.Trim();
-        if (DigitsOnlyRegex.IsMatch(trimmed))
+        if (SafeItemIdRegex.IsMatch(trimmed))
         {
             return true;
         }
@@ -81,53 +112,129 @@ public class DrtvAdapter : IWebKildeAdapter
             host == allowed || (allowed.StartsWith(".", StringComparison.Ordinal) && host.EndsWith(allowed, StringComparison.Ordinal)));
     }
 
+    public async Task<DrtvLoginResult> ForceLoginAndSaveAsync(PluginConfiguration config, HttpClient http, CancellationToken cancellationToken)
+    {
+        await _tokenLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var email = (config.DrtvEmail ?? string.Empty).Trim();
+            var password = config.DrtvPassword ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password))
+            {
+                const string msg = "Udfyld både DR e-mail/brugernavn og kodeord først.";
+                config.DrtvLastLoginStatus = msg;
+                TrySaveConfig();
+                return new DrtvLoginResult(false, msg);
+            }
+
+            var loginRes = await LoginWithCredentialsLockedAsync(config, email, password, http, cancellationToken).ConfigureAwait(false);
+            if (!loginRes.Success)
+            {
+                config.DrtvLastLoginStatus = loginRes.Message;
+                TrySaveConfig();
+            }
+
+            return loginRes;
+        }
+        finally
+        {
+            _tokenLock.Release();
+        }
+    }
+
+    public async Task ClearTokensAndSaveAsync(PluginConfiguration config, CancellationToken cancellationToken)
+    {
+        await _tokenLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            _runtimeAccountToken = string.Empty;
+            _runtimeTokenExpiresUtc = DateTime.MinValue;
+            _lastConfigAccessToken = string.Empty;
+            config.DrtvAccessToken = string.Empty;
+            config.DrtvOidcAccessToken = string.Empty;
+            config.DrtvOidcIdentityToken = string.Empty;
+            config.DrtvRefreshToken = string.Empty;
+            config.DrtvTokenExpiresUtc = string.Empty;
+            config.DrtvLastLoginStatus = "Gemte tokens er ryddet.";
+            TrySaveConfig();
+        }
+        finally
+        {
+            _tokenLock.Release();
+        }
+    }
+
     public async Task<ScrapeResult> ScrapeItemsAsync(SourceEntry source, HttpClient http, CancellationToken cancellationToken)
     {
         var result = new ScrapeResult();
         var maxItems = Math.Clamp(source.MaxItems <= 0 ? 30 : source.MaxItems, 1, 200);
-        var itemIds = await DiscoverItemIdsAsync(source.Url.Trim(), maxItems, http, cancellationToken).ConfigureAwait(false);
+        var contentFilter = NormalizeContentFilter(source.ContentFilter);
+        var seriesCache = new Dictionary<string, SeriesMeta?>(StringComparer.OrdinalIgnoreCase);
+        var seasonCache = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
 
-        if (itemIds.Count == 0)
+        var discovered = await DiscoverItemsAsync(source.Url.Trim(), maxItems, contentFilter, seriesCache, http, cancellationToken).ConfigureAwait(false);
+
+        if (discovered.Count == 0)
         {
-            result.InvalidDetails.Add($"Fandt ingen DR TV program-ID'er ud fra: {source.Url}");
+            result.InvalidDetails.Add($"Fandt ingen matchende DR TV-titler ({contentFilter}) ud fra: {source.Url}");
             return result;
         }
 
-        foreach (var itemId in itemIds.Take(maxItems))
+        var useDirect = Plugin.Instance?.Configuration.UseDirectStreamUrls ?? true;
+
+        foreach (var entry in discovered)
         {
+            if (result.ValidItems.Count >= maxItems)
+            {
+                break;
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var item = await FetchItemMetadataAsync(itemId, http, cancellationToken).ConfigureAwait(false);
+                var item = await FetchItemMetadataAsync(entry, seriesCache, seasonCache, http, cancellationToken).ConfigureAwait(false);
                 if (item == null)
                 {
-                    result.InvalidDetails.Add($"{itemId}: mangler metadata eller offers");
+                    result.InvalidDetails.Add($"{entry.Id}: mangler metadata");
                     continue;
                 }
 
-                var stream = await ResolveStreamInternalAsync(itemId, item.ResolutionId, http, cancellationToken).ConfigureAwait(false);
-                if (!stream.Success || !IsAllowedStreamHost(stream.StreamUrl))
+                if (!MatchesContentFilter(item.Kind, contentFilter))
                 {
-                    result.InvalidDetails.Add($"{item.Title} ({itemId}): {stream.Error}");
                     continue;
                 }
 
-                result.ValidItems.Add(new MediaItemInfo
+                var stream = await ResolveStreamAsync(entry.Id, http, cancellationToken).ConfigureAwait(false);
+                if (!stream.Success)
                 {
-                    Provider = ProviderKey,
-                    ItemId = itemId,
-                    Title = item.Title,
-                    Description = item.Description,
-                    Year = item.Year,
-                    CoverUrl = item.CoverUrl,
-                    SubtitleUrl = stream.SubtitleUrl,
-                    SubtitleLanguage = "da",
-                    UseRedirectEndpoint = true,
-                });
+                    if (stream.IsAuthError)
+                    {
+                        result.AbortExport = true;
+                        result.ErrorMessage = stream.Error;
+                        result.InvalidDetails.Add(stream.Error);
+                        return result;
+                    }
+
+                    result.InvalidDetails.Add($"{FormatDisplayTitle(item)} ({entry.Id}): {stream.Error}");
+                    continue;
+                }
+
+                if (!IsAllowedStreamHost(stream.StreamUrl))
+                {
+                    result.InvalidDetails.Add($"{FormatDisplayTitle(item)} ({entry.Id}): Stream-vært ikke på tilladt liste");
+                    continue;
+                }
+
+                item.SubtitleUrl = stream.SubtitleUrl;
+                item.SubtitleLanguage = "da";
+                item.DirectStreamUrl = stream.StreamUrl;
+                item.UseRedirectEndpoint = !useDirect;
+
+                result.ValidItems.Add(item);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                result.InvalidDetails.Add($"{itemId}: {ex.Message}");
+                result.InvalidDetails.Add($"{entry.Id}: {ex.Message}");
             }
         }
 
@@ -136,300 +243,129 @@ public class DrtvAdapter : IWebKildeAdapter
 
     public async Task<StreamResolution> ResolveStreamAsync(string itemId, HttpClient http, CancellationToken cancellationToken)
     {
-        if (!DigitsOnlyRegex.IsMatch(itemId))
+        if (!SafeItemIdRegex.IsMatch(itemId))
         {
             return StreamResolution.Fail("Ugyldigt DR TV itemId");
         }
 
-        var item = await FetchItemMetadataAsync(itemId, http, cancellationToken).ConfigureAwait(false);
-        if (item == null)
+        var config = Plugin.Instance?.Configuration;
+        if (config == null)
         {
-            return StreamResolution.Fail("Programmet har ingen tilgængelige streams lige nu");
+            return StreamResolution.AuthFail("Plugin-konfiguration ikke tilgængelig.");
         }
 
-        return await ResolveStreamInternalAsync(itemId, item.ResolutionId, http, cancellationToken).ConfigureAwait(false);
-    }
+        var hasCreds = !string.IsNullOrWhiteSpace(config.DrtvEmail) && !string.IsNullOrEmpty(config.DrtvPassword);
+        var hasRefresh = !string.IsNullOrWhiteSpace(config.DrtvRefreshToken);
+        var hasAccess = !string.IsNullOrWhiteSpace(CleanBearerToken(config.DrtvAccessToken));
 
-    private async Task<List<string>> DiscoverItemIdsAsync(string input, int maxItems, HttpClient http, CancellationToken cancellationToken)
-    {
-        var ids = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        void AddId(string id)
+        if (!hasCreds && !hasRefresh && !hasAccess)
         {
-            if (DigitsOnlyRegex.IsMatch(id) && seen.Add(id))
+            var anonAttempt = await FetchVideosEndpointAsync(itemId, token: null, isAccountEndpoint: false, http, cancellationToken).ConfigureAwait(false);
+            if (anonAttempt.Success)
             {
-                ids.Add(id);
-            }
-        }
-
-        if (DigitsOnlyRegex.IsMatch(input))
-        {
-            AddId(input);
-            return ids;
-        }
-
-        // Direkte programside (/drtv/se/..._123456)
-        if (input.Contains("/drtv/se/", StringComparison.OrdinalIgnoreCase))
-        {
-            var m = ItemIdRegex.Match(input);
-            if (m.Success)
-            {
-                AddId(m.Groups[1].Value);
-                return ids;
-            }
-        }
-
-        // Hvis URL indeholder serie/sæson-ID, prøv DR's item-endpoint med expand=all
-        var urlIdMatch = ItemIdRegex.Match(input);
-        if (urlIdMatch.Success)
-        {
-            var containerId = urlIdMatch.Groups[1].Value;
-            try
-            {
-                var rawJson = await SendGetStringAsync($"{CdnApi}/items/{containerId}?{DefaultParams}&expand=all", http, null, cancellationToken).ConfigureAwait(false);
-                using var doc = JsonDocument.Parse(rawJson);
-                CollectChildItemIds(doc.RootElement, AddId);
-            }
-            catch
-            {
-                // Fortsæt til HTML-fallback
-            }
-        }
-
-        // HTML-fallback: find alle /drtv/se/..._ID links på siden
-        if (ids.Count < maxItems && Uri.TryCreate(input, UriKind.Absolute, out var uri) &&
-            (uri.Host.Equals("dr.dk", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".dr.dk", StringComparison.OrdinalIgnoreCase)))
-        {
-            var html = await SendGetStringAsync(input, http, null, cancellationToken).ConfigureAwait(false);
-            foreach (Match m in HtmlSeItemRegex.Matches(html))
-            {
-                AddId(m.Groups[1].Value);
-                if (ids.Count >= maxItems)
-                {
-                    break;
-                }
-            }
-        }
-
-        return ids;
-    }
-
-    private static void CollectChildItemIds(JsonElement element, Action<string> addId)
-    {
-        if (element.ValueKind == JsonValueKind.Object)
-        {
-            if (element.TryGetProperty("type", out var typeProp) &&
-                typeProp.ValueKind == JsonValueKind.String &&
-                (string.Equals(typeProp.GetString(), "episode", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(typeProp.GetString(), "program", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(typeProp.GetString(), "movie", StringComparison.OrdinalIgnoreCase)))
-            {
-                if (element.TryGetProperty("id", out var idProp))
-                {
-                    var idStr = idProp.ValueKind == JsonValueKind.String ? idProp.GetString() : idProp.ToString();
-                    if (!string.IsNullOrWhiteSpace(idStr))
-                    {
-                        addId(idStr);
-                    }
-                }
+                return anonAttempt;
             }
 
-            foreach (var prop in element.EnumerateObject())
-            {
-                if (prop.NameEquals("episodes") || prop.NameEquals("items") || prop.NameEquals("seasons"))
-                {
-                    CollectChildItemIds(prop.Value, addId);
-                }
-            }
-        }
-        else if (element.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var child in element.EnumerateArray())
-            {
-                CollectChildItemIds(child, addId);
-            }
-        }
-    }
-
-    private async Task<DrtvMeta?> FetchItemMetadataAsync(string itemId, HttpClient http, CancellationToken cancellationToken)
-    {
-        var raw = await SendGetStringAsync($"{CdnApi}/items/{itemId}?{DefaultParams}", http, null, cancellationToken).ConfigureAwait(false);
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-
-        string? resolutionId = null;
-        if (root.TryGetProperty("offers", out var offers) && offers.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var offer in offers.EnumerateArray())
-            {
-                if (offer.TryGetProperty("resolutionId", out var resProp) && resProp.ValueKind == JsonValueKind.String)
-                {
-                    var candidate = resProp.GetString();
-                    if (!string.IsNullOrWhiteSpace(candidate))
-                    {
-                        resolutionId = candidate;
-                        break;
-                    }
-                }
-            }
+            return StreamResolution.AuthFail(
+                "Mangler DR TV-login i plugin-indstillingerne. Indtast din DR e-mail og kodeord og tryk Gem og test DR-login.");
         }
 
-        if (string.IsNullOrWhiteSpace(resolutionId))
-        {
-            return null;
-        }
-
-        var title = GetString(root, "title") ?? $"DR TV {itemId}";
-        var desc = GetString(root, "description") ?? GetString(root, "shortDescription") ?? string.Empty;
-        int? year = null;
-        if (root.TryGetProperty("releaseYear", out var yearProp) && yearProp.TryGetInt32(out var y) && y > 1900 && y < 2100)
-        {
-            year = y;
-        }
-
-        var cover = ResolveImageUrl(root);
-        return new DrtvMeta(title, desc, year, cover, resolutionId);
-    }
-
-    private async Task<StreamResolution> ResolveStreamInternalAsync(string itemId, string resolutionId, HttpClient http, CancellationToken cancellationToken)
-    {
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var token = await GetAnonymousTokenAsync(http, forceRefresh: attempt == 1, cancellationToken).ConfigureAwait(false);
-            var url = $"{IslApi}/account/items/{itemId}/videos?{DefaultParams}&delivery=stream&resolution={Uri.EscapeDataString(resolutionId)}&sub=Anonymous";
+            var tokenOutcome = await EnsureUserAccountTokenAsync(config, http, forceRefresh: attempt == 1, cancellationToken).ConfigureAwait(false);
+            if (!tokenOutcome.Success || string.IsNullOrWhiteSpace(tokenOutcome.Token))
+            {
+                return StreamResolution.AuthFail(
+                    string.IsNullOrWhiteSpace(tokenOutcome.Error)
+                        ? "Kunne ikke logge ind på DR TV."
+                        : tokenOutcome.Error);
+            }
 
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-            req.Headers.TryAddWithoutValidation("X-Authorization", $"Bearer {token}");
-            req.Headers.TryAddWithoutValidation("Referer", "https://www.dr.dk/");
-
-            using var resp = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-            if ((int)resp.StatusCode is 401 or 403 && attempt == 0)
+            var res = await FetchVideosEndpointAsync(itemId, tokenOutcome.Token, isAccountEndpoint: true, http, cancellationToken).ConfigureAwait(false);
+            if (res.IsAuthError && attempt == 0 && (hasRefresh || hasCreds))
             {
                 continue;
             }
 
-            if (!resp.IsSuccessStatusCode)
-            {
-                return StreamResolution.Fail($"HTTP {(int)resp.StatusCode}");
-            }
-
-            var raw = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(raw);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array)
-            {
-                return StreamResolution.Fail("Uventet videosvar fra DR API");
-            }
-
-            var candidates = new List<(int Priority, string Url, string Subtitle)>();
-            foreach (var v in doc.RootElement.EnumerateArray())
-            {
-                if (v.ValueKind != JsonValueKind.Object)
-                {
-                    continue;
-                }
-
-                var streamUrl = GetString(v, "url");
-                if (string.IsNullOrWhiteSpace(streamUrl))
-                {
-                    continue;
-                }
-
-                var fmt = (GetString(v, "format") ?? string.Empty).ToLowerInvariant();
-                if (!fmt.Contains("hls", StringComparison.Ordinal) && !streamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var accessService = GetString(v, "accessService");
-                var priority = string.Equals(accessService, "StandardVideo", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
-                var subtitleUrl = FindDanishSubtitleUrl(v);
-                candidates.Add((priority, streamUrl, subtitleUrl));
-            }
-
-            var best = candidates.OrderBy(c => c.Priority).FirstOrDefault();
-            if (string.IsNullOrWhiteSpace(best.Url))
-            {
-                return StreamResolution.Fail("Ingen HLS-stream fundet");
-            }
-
-            if (!IsAllowedStreamHost(best.Url))
-            {
-                return StreamResolution.Fail("Stream-vært ikke på tilladt liste");
-            }
-
-            return StreamResolution.Ok(best.Url, best.Subtitle);
+            return res;
         }
 
-        return StreamResolution.Fail("Token blev afvist");
+        return StreamResolution.AuthFail("DR TV afviste login-tokenet. Tjek DR e-mail og kodeord i indstillingerne.");
     }
 
-    private async Task<string> GetAnonymousTokenAsync(HttpClient http, bool forceRefresh, CancellationToken cancellationToken)
+    private async Task<TokenOutcome> EnsureUserAccountTokenAsync(
+        PluginConfiguration config,
+        HttpClient http,
+        bool forceRefresh,
+        CancellationToken cancellationToken)
     {
-        if (!forceRefresh && !string.IsNullOrWhiteSpace(_cachedToken) && DateTime.UtcNow < _tokenExpiresUtc)
-        {
-            return _cachedToken;
-        }
-
         await _tokenLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!forceRefresh && !string.IsNullOrWhiteSpace(_cachedToken) && DateTime.UtcNow < _tokenExpiresUtc)
+            var email = (config.DrtvEmail ?? string.Empty).Trim();
+            var password = config.DrtvPassword ?? string.Empty;
+            var configuredAccess = CleanBearerToken(config.DrtvAccessToken);
+
+            var credsChanged = !string.Equals(email, _lastConfigEmail, StringComparison.Ordinal) ||
+                               !string.Equals(password, _lastConfigPassword, StringComparison.Ordinal);
+
+            if (!string.Equals(configuredAccess, _lastConfigAccessToken, StringComparison.Ordinal))
             {
-                return _cachedToken;
+                _lastConfigAccessToken = configuredAccess;
+                _runtimeAccountToken = configuredAccess;
+                _runtimeTokenExpiresUtc = ResolveTokenExpiryUtc(configuredAccess, config.DrtvTokenExpiresUtc);
             }
 
-            var url = $"{IslApi}/authorization/anonymous-sso?{DefaultParams}";
-            var payload = JsonSerializer.Serialize(new
+            if (credsChanged)
             {
-                deviceId = Guid.NewGuid().ToString(),
-                scopes = new[] { "Catalog" },
-                optout = true,
-            });
+                _lastConfigEmail = email;
+                _lastConfigPassword = password;
+            }
 
-            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            if (!forceRefresh &&
+                !string.IsNullOrWhiteSpace(_runtimeAccountToken) &&
+                DateTime.UtcNow < _runtimeTokenExpiresUtc)
             {
-                Content = new StringContent(payload, Encoding.UTF8, "application/json"),
-            };
-            req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-            req.Headers.TryAddWithoutValidation("Origin", "https://www.dr.dk");
-            req.Headers.TryAddWithoutValidation("Referer", "https://www.dr.dk/");
+                return TokenOutcome.Ok(_runtimeAccountToken);
+            }
 
-            using var resp = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-            resp.EnsureSuccessStatusCode();
-            var raw = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            string? lastError = null;
 
-            using var doc = JsonDocument.Parse(raw);
-            string? token = null;
-            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            if (!string.IsNullOrWhiteSpace(config.DrtvRefreshToken))
             {
-                foreach (var entry in doc.RootElement.EnumerateArray())
+                var refreshOutcome = await TryRefreshAndExchangeLockedAsync(config, http, cancellationToken).ConfigureAwait(false);
+                if (refreshOutcome.Success && !string.IsNullOrWhiteSpace(refreshOutcome.Token))
                 {
-                    var val = GetString(entry, "value");
-                    if (string.IsNullOrWhiteSpace(val))
-                    {
-                        continue;
-                    }
-
-                    if (string.Equals(GetString(entry, "type"), "UserAccount", StringComparison.OrdinalIgnoreCase))
-                    {
-                        token = val;
-                        break;
-                    }
-
-                    token ??= val;
+                    return refreshOutcome;
                 }
+
+                lastError = refreshOutcome.Error;
             }
 
-            if (string.IsNullOrWhiteSpace(token))
+            if (!string.IsNullOrWhiteSpace(email) && !string.IsNullOrEmpty(password))
             {
-                throw new InvalidOperationException("Kunne ikke hente anonymt DR TV token");
+                var loginRes = await LoginWithCredentialsLockedAsync(config, email, password, http, cancellationToken).ConfigureAwait(false);
+                if (loginRes.Success && !string.IsNullOrWhiteSpace(_runtimeAccountToken))
+                {
+                    return TokenOutcome.Ok(_runtimeAccountToken);
+                }
+
+                config.DrtvLastLoginStatus = loginRes.Message;
+                TrySaveConfig();
+                return TokenOutcome.Fail(loginRes.Message);
             }
 
-            _cachedToken = token;
-            _tokenExpiresUtc = DateTime.UtcNow.AddMinutes(30);
-            return token;
+            if (forceRefresh)
+            {
+                return TokenOutcome.Fail(lastError ?? "DR TV-tokenet er udløbet. Indtast DR e-mail og kodeord i indstillingerne.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(_runtimeAccountToken))
+            {
+                return TokenOutcome.Ok(_runtimeAccountToken);
+            }
+
+            return TokenOutcome.Fail(lastError ?? "Mangler gyldigt DR TV-login.");
         }
         finally
         {
@@ -437,18 +373,1458 @@ public class DrtvAdapter : IWebKildeAdapter
         }
     }
 
-    private static async Task<string> SendGetStringAsync(string url, HttpClient http, Dictionary<string, string>? headers, CancellationToken cancellationToken)
+    private async Task<TokenOutcome> TryRefreshAndExchangeLockedAsync(
+        PluginConfiguration config,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        var refreshToken = (config.DrtvRefreshToken ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(refreshToken))
+        {
+            return TokenOutcome.Fail("Ingen refresh_token gemt.");
+        }
+
+        try
+        {
+            var form = new List<KeyValuePair<string, string>>
+            {
+                new KeyValuePair<string, string>("grant_type", "refresh_token"),
+                new KeyValuePair<string, string>("client_id", OidcClientId),
+                new KeyValuePair<string, string>("refresh_token", refreshToken),
+            };
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, OidcTokenEndpoint)
+            {
+                Content = new FormUrlEncodedContent(form),
+            };
+            req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+            req.Headers.TryAddWithoutValidation("Accept", "application/json");
+            req.Headers.TryAddWithoutValidation("Origin", "https://www.dr.dk");
+            req.Headers.TryAddWithoutValidation("Referer", "https://www.dr.dk/");
+
+            using var resp = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            var raw = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return TokenOutcome.Fail($"Token-fornyelse fejlede (HTTP {(int)resp.StatusCode}).");
+            }
+
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            var newOidcAccess = GetString(root, "access_token");
+            var newOidcId = GetString(root, "id_token");
+            var newRefresh = GetString(root, "refresh_token");
+
+            if (string.IsNullOrWhiteSpace(newOidcAccess))
+            {
+                return TokenOutcome.Fail("Mangler access_token i DR's refresh-svar.");
+            }
+
+            var effectiveIdToken = !string.IsNullOrWhiteSpace(newOidcId)
+                ? newOidcId
+                : (config.DrtvOidcIdentityToken ?? string.Empty).Trim();
+
+            if (string.IsNullOrWhiteSpace(effectiveIdToken))
+            {
+                return TokenOutcome.Fail("Mangler id_token til udveksling efter refresh.");
+            }
+
+            var exchange = await ExchangeOidcForAccountTokenAsync(newOidcAccess, effectiveIdToken, http, cancellationToken).ConfigureAwait(false);
+            if (!exchange.Success || string.IsNullOrWhiteSpace(exchange.Token))
+            {
+                return TokenOutcome.Fail(exchange.Error ?? "Kunne ikke udveksle fornyet DR-token.");
+            }
+
+            var effectiveRefresh = !string.IsNullOrWhiteSpace(newRefresh) ? newRefresh.Trim() : refreshToken;
+            var expiresUtc = ResolveTokenExpiryUtc(exchange.Token, string.Empty);
+            PersistTokensLocked(config, exchange.Token, newOidcAccess, effectiveIdToken, effectiveRefresh, expiresUtc, "Fornyet automatisk via refresh_token.");
+            return TokenOutcome.Ok(exchange.Token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return TokenOutcome.Fail($"Refresh-fejl: {ex.Message}");
+        }
+    }
+
+    private async Task<DrtvLoginResult> LoginWithCredentialsLockedAsync(
+        PluginConfiguration config,
+        string email,
+        string password,
+        HttpClient apiHttp,
+        CancellationToken cancellationToken)
+    {
+        var cookies = new CookieContainer();
+        using var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            CookieContainer = cookies,
+            UseCookies = true,
+            AutomaticDecompression = DecompressionMethods.All,
+        };
+        using var loginClient = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(25),
+        };
+
+        var codeVerifier = Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        var codeChallenge = Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier)));
+        var nonce = Guid.NewGuid().ToString();
+        var stateString = Guid.NewGuid().ToString();
+        var stateJson = JsonSerializer.Serialize(new
+        {
+            logonRedirectPath = "/",
+            optout = true,
+            stateString,
+        });
+
+        var authorizeUrl = $"{OidcAuthorizeEndpoint}" +
+            $"?client_id={Uri.EscapeDataString(OidcClientId)}" +
+            $"&redirect_uri={Uri.EscapeDataString(OidcRedirectUri)}" +
+            "&response_type=code" +
+            $"&scope={Uri.EscapeDataString(OidcScope)}" +
+            $"&state={Uri.EscapeDataString(stateJson)}" +
+            $"&nonce={Uri.EscapeDataString(nonce)}" +
+            $"&code_challenge={Uri.EscapeDataString(codeChallenge)}" +
+            "&code_challenge_method=S256";
+
+        var initStep = await FollowUntilTransactionOrCallbackAsync(loginClient, authorizeUrl, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(initStep.CallbackUrl))
+        {
+            var cbErr = ExtractCallbackError(initStep.CallbackUrl);
+            return new DrtvLoginResult(false, cbErr ?? "DR afviste OIDC-start (uventet callback).");
+        }
+
+        if (string.IsNullOrWhiteSpace(initStep.TransactionId))
+        {
+            return new DrtvLoginResult(false, initStep.Error ?? "Kunne ikke åbne DR-login-session (/transactions/...).");
+        }
+
+        var txId = initStep.TransactionId;
+        var referer = $"{LoginBaseUrl}/transactions/{Uri.EscapeDataString(txId)}";
+
+        const string identifyQuery =
+            "mutation Identify($input: IdentificationInput!) {" +
+            "  identify(input: $input) {" +
+            "    __typename" +
+            "    ... on Node { id }" +
+            "    ... on Error { code message }" +
+            "    ... on AuthenticatedAuthenticationTransaction { id href }" +
+            "  }" +
+            "}";
+
+        var identResp = await SendGraphQlAsync(
+            loginClient,
+            identifyQuery,
+            new { input = new { transaction = txId, email } },
+            referer,
+            cancellationToken).ConfigureAwait(false);
+
+        if (!identResp.Success)
+        {
+            return new DrtvLoginResult(false, identResp.Error ?? "Fejl ved DR e-mail-verifikation.");
+        }
+
+        var identNode = identResp.DataObject.TryGetProperty("identify", out var idEl) && idEl.ValueKind == JsonValueKind.Object
+            ? idEl
+            : default;
+        if (identNode.ValueKind != JsonValueKind.Object)
+        {
+            return new DrtvLoginResult(false, "Uventet svar fra DR ved identify.");
+        }
+
+        var identType = GetString(identNode, "__typename") ?? string.Empty;
+        if (string.Equals(identType, "Error", StringComparison.OrdinalIgnoreCase))
+        {
+            var code = GetString(identNode, "code");
+            var msg = GetString(identNode, "message");
+            return new DrtvLoginResult(false, $"DR afviste e-mail ({code}): {msg}");
+        }
+
+        if (string.Equals(identType, "UnrecognizedAuthenticationTransaction", StringComparison.OrdinalIgnoreCase))
+        {
+            return new DrtvLoginResult(false, "DR fandt ingen konto med denne e-mailadresse.");
+        }
+
+        if (string.Equals(identType, "UnverifiedAuthenticationTransaction", StringComparison.OrdinalIgnoreCase))
+        {
+            return new DrtvLoginResult(false, "DR-kontoen er ikke e-mail-bekræftet endnu.");
+        }
+
+        var updatedTxId = GetString(identNode, "id");
+        if (!string.IsNullOrWhiteSpace(updatedTxId))
+        {
+            txId = updatedTxId;
+            referer = $"{LoginBaseUrl}/transactions/{Uri.EscapeDataString(txId)}";
+        }
+
+        string? authHref = GetString(identNode, "href");
+
+        if (!string.Equals(identType, "AuthenticatedAuthenticationTransaction", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(authHref))
+        {
+            const string authQuery =
+                "mutation Authenticate($input: AuthenticationInput!) {" +
+                "  authenticate(input: $input) {" +
+                "    __typename" +
+                "    ... on Node { id }" +
+                "    ... on Error { code message }" +
+                "    ... on AuthenticatedAuthenticationTransaction { id href }" +
+                "  }" +
+                "}";
+
+            var authResp = await SendGraphQlAsync(
+                loginClient,
+                authQuery,
+                new { input = new { transaction = txId, password } },
+                referer,
+                cancellationToken).ConfigureAwait(false);
+
+            if (!authResp.Success)
+            {
+                return new DrtvLoginResult(false, authResp.Error ?? "Fejl ved DR kodeord-verifikation.");
+            }
+
+            var authNode = authResp.DataObject.TryGetProperty("authenticate", out var auEl) && auEl.ValueKind == JsonValueKind.Object
+                ? auEl
+                : default;
+            if (authNode.ValueKind != JsonValueKind.Object)
+            {
+                return new DrtvLoginResult(false, "Uventet svar fra DR ved authenticate.");
+            }
+
+            var authType = GetString(authNode, "__typename") ?? string.Empty;
+            if (string.Equals(authType, "Error", StringComparison.OrdinalIgnoreCase))
+            {
+                var code = GetString(authNode, "code");
+                var msg = GetString(authNode, "message");
+                return new DrtvLoginResult(false, $"DR afviste login ({code}): {msg}");
+            }
+
+            if (string.Equals(authType, "UnauthenticatedAuthenticationTransaction", StringComparison.OrdinalIgnoreCase))
+            {
+                return new DrtvLoginResult(false, "Forkert kodeord til DR-kontoen.");
+            }
+
+            if (!string.Equals(authType, "AuthenticatedAuthenticationTransaction", StringComparison.OrdinalIgnoreCase))
+            {
+                return new DrtvLoginResult(false, $"DR krævede et ekstra trin efter kodeord ({authType}).");
+            }
+
+            authHref = GetString(authNode, "href");
+        }
+
+        if (string.IsNullOrWhiteSpace(authHref))
+        {
+            return new DrtvLoginResult(false, "DR returnerede intet fortsættelseslink (href) efter login.");
+        }
+
+        var resolvedHref = Uri.TryCreate(new Uri(LoginBaseUrl), authHref, out var absHref)
+            ? absHref.ToString()
+            : authHref;
+
+        var finishStep = await FollowUntilTransactionOrCallbackAsync(loginClient, resolvedHref, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(finishStep.CallbackUrl))
+        {
+            return new DrtvLoginResult(false, finishStep.Error ?? "Kunne ikke modtage authorization code fra login.dr.dk.");
+        }
+
+        var callbackErr = ExtractCallbackError(finishStep.CallbackUrl);
+        if (!string.IsNullOrWhiteSpace(callbackErr))
+        {
+            return new DrtvLoginResult(false, callbackErr);
+        }
+
+        var callbackParams = ParseQueryFromUrl(finishStep.CallbackUrl);
+        if (!callbackParams.TryGetValue("code", out var authCode) || string.IsNullOrWhiteSpace(authCode))
+        {
+            return new DrtvLoginResult(false, "Callback fra DR manglede authorization code.");
+        }
+
+        if (callbackParams.TryGetValue("state", out var returnedState) && !string.IsNullOrWhiteSpace(returnedState))
+        {
+            try
+            {
+                using var stDoc = JsonDocument.Parse(returnedState);
+                var retStateStr = GetString(stDoc.RootElement, "stateString");
+                if (!string.IsNullOrWhiteSpace(retStateStr) &&
+                    !string.Equals(retStateStr, stateString, StringComparison.Ordinal))
+                {
+                    return new DrtvLoginResult(false, "OIDC state-kontrol fejlede under DR-login.");
+                }
+            }
+            catch
+            {
+                // Ignorér JSON-formatvariation i state-feltet
+            }
+        }
+
+        var tokenForm = new List<KeyValuePair<string, string>>
+        {
+            new KeyValuePair<string, string>("grant_type", "authorization_code"),
+            new KeyValuePair<string, string>("client_id", OidcClientId),
+            new KeyValuePair<string, string>("code", authCode),
+            new KeyValuePair<string, string>("redirect_uri", OidcRedirectUri),
+            new KeyValuePair<string, string>("code_verifier", codeVerifier),
+        };
+
+        using var tokReq = new HttpRequestMessage(HttpMethod.Post, OidcTokenEndpoint)
+        {
+            Content = new FormUrlEncodedContent(tokenForm),
+        };
+        tokReq.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+        tokReq.Headers.TryAddWithoutValidation("Accept", "application/json");
+        tokReq.Headers.TryAddWithoutValidation("Origin", "https://www.dr.dk");
+        tokReq.Headers.TryAddWithoutValidation("Referer", "https://www.dr.dk/");
+
+        using var tokResp = await apiHttp.SendAsync(tokReq, cancellationToken).ConfigureAwait(false);
+        var tokRaw = await tokResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        if (!tokResp.IsSuccessStatusCode)
+        {
+            return new DrtvLoginResult(false, $"OIDC token-kald fejlede (HTTP {(int)tokResp.StatusCode}).");
+        }
+
+        string? oidcAccess;
+        string? oidcId;
+        string? oidcRefresh;
+        using (var tokDoc = JsonDocument.Parse(tokRaw))
+        {
+            oidcAccess = GetString(tokDoc.RootElement, "access_token");
+            oidcId = GetString(tokDoc.RootElement, "id_token");
+            oidcRefresh = GetString(tokDoc.RootElement, "refresh_token");
+        }
+
+        if (string.IsNullOrWhiteSpace(oidcAccess) || string.IsNullOrWhiteSpace(oidcId))
+        {
+            return new DrtvLoginResult(false, "DR's OIDC token-svar manglede access_token eller id_token.");
+        }
+
+        var exchange = await ExchangeOidcForAccountTokenAsync(oidcAccess, oidcId, apiHttp, cancellationToken).ConfigureAwait(false);
+        if (!exchange.Success || string.IsNullOrWhiteSpace(exchange.Token))
+        {
+            return new DrtvLoginResult(false, exchange.Error ?? "Kunne ikke udveksle OIDC-token på api.drtv-platform.dr.dk.");
+        }
+
+        var expiresUtc = ResolveTokenExpiryUtc(exchange.Token, string.Empty);
+        var hasRefresh = !string.IsNullOrWhiteSpace(oidcRefresh);
+        var statusMsg = hasRefresh
+            ? "Logget ind på DR TV (med automatisk refresh_token-fornyelse)."
+            : "Logget ind på DR TV (uden refresh_token; gen-logger automatisk med kodeord ved udløb).";
+
+        PersistTokensLocked(
+            config,
+            exchange.Token,
+            oidcAccess,
+            oidcId,
+            oidcRefresh ?? string.Empty,
+            expiresUtc,
+            statusMsg);
+
+        _lastConfigEmail = email;
+        _lastConfigPassword = password;
+
+        return new DrtvLoginResult(true, statusMsg, hasRefresh, config.DrtvTokenExpiresUtc);
+    }
+
+    private async Task<TokenOutcome> ExchangeOidcForAccountTokenAsync(
+        string oidcAccessToken,
+        string oidcIdToken,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        var payload = JsonSerializer.Serialize(new
+        {
+            accessToken = oidcAccessToken,
+            identityToken = oidcIdToken,
+            scopes = new[] { "Catalog", "SettingsWrite" },
+            device = "web_browser",
+            optout = true,
+        });
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{PlatformApi}/authorization/exchange")
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+        };
+        req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+        req.Headers.TryAddWithoutValidation("Accept", "application/json");
+        req.Headers.TryAddWithoutValidation("Origin", "https://www.dr.dk");
+        req.Headers.TryAddWithoutValidation("Referer", "https://www.dr.dk/");
+
+        using var resp = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+        var raw = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            var preview = raw.Length > 180 ? raw.Substring(0, 180) : raw;
+            return TokenOutcome.Fail($"Token-exchange fejlede (HTTP {(int)resp.StatusCode}): {preview}");
+        }
+
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        string? accountToken = null;
+        string? fallbackToken = null;
+
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var entry in root.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var tokenVal = GetStringIgnoreCase(entry, "Token")
+                               ?? GetStringIgnoreCase(entry, "token")
+                               ?? GetStringIgnoreCase(entry, "value");
+                if (string.IsNullOrWhiteSpace(tokenVal))
+                {
+                    continue;
+                }
+
+                var tokenType = GetStringIgnoreCase(entry, "TokenType")
+                                ?? GetStringIgnoreCase(entry, "tokenType")
+                                ?? GetStringIgnoreCase(entry, "type")
+                                ?? string.Empty;
+
+                if (tokenType.Contains("UserAccount", StringComparison.OrdinalIgnoreCase))
+                {
+                    accountToken = tokenVal;
+                    break;
+                }
+
+                fallbackToken ??= tokenVal;
+            }
+        }
+        else if (root.ValueKind == JsonValueKind.Object)
+        {
+            accountToken = GetStringIgnoreCase(root, "Token")
+                           ?? GetStringIgnoreCase(root, "token")
+                           ?? GetStringIgnoreCase(root, "accessToken")
+                           ?? GetStringIgnoreCase(root, "value");
+        }
+
+        var finalToken = CleanBearerToken(accountToken ?? fallbackToken);
+        if (string.IsNullOrWhiteSpace(finalToken))
+        {
+            return TokenOutcome.Fail("Kunne ikke læse UserAccount-token fra exchange-svar.");
+        }
+
+        return TokenOutcome.Ok(finalToken);
+    }
+
+    private void PersistTokensLocked(
+        PluginConfiguration config,
+        string accountToken,
+        string oidcAccessToken,
+        string oidcIdToken,
+        string refreshToken,
+        DateTime expiresUtc,
+        string statusMessage)
+    {
+        var cleanAccount = CleanBearerToken(accountToken);
+        _runtimeAccountToken = cleanAccount;
+        _lastConfigAccessToken = cleanAccount;
+        _runtimeTokenExpiresUtc = expiresUtc;
+
+        config.DrtvAccessToken = cleanAccount;
+        config.DrtvOidcAccessToken = oidcAccessToken;
+        config.DrtvOidcIdentityToken = oidcIdToken;
+        config.DrtvRefreshToken = refreshToken;
+        config.DrtvTokenExpiresUtc = expiresUtc == DateTime.MaxValue
+            ? string.Empty
+            : expiresUtc.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
+        config.DrtvLastLoginUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
+        config.DrtvLastLoginStatus = statusMessage;
+
+        TrySaveConfig();
+    }
+
+    private static void TrySaveConfig()
+    {
+        try
+        {
+            Plugin.Instance?.SaveConfiguration();
+        }
+        catch
+        {
+            // Fortsæt i hukommelsen hvis konfigurationen ikke kan gemmes netop nu
+        }
+    }
+
+    private static async Task<RedirectStepResult> FollowUntilTransactionOrCallbackAsync(
+        HttpClient loginClient,
+        string startUrl,
+        CancellationToken cancellationToken)
+    {
+        var currentUrl = startUrl;
+
+        for (var hop = 0; hop < 15; hop++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!Uri.TryCreate(currentUrl, UriKind.Absolute, out var uri) ||
+                !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return new RedirectStepResult(null, null, "Ugyldigt redirect under DR-login.");
+            }
+
+            if (IsCallbackUri(uri))
+            {
+                return new RedirectStepResult(null, uri.ToString(), null);
+            }
+
+            var txMatch = TxIdRegex.Match(uri.AbsolutePath);
+            if (uri.Host.Equals("login.dr.dk", StringComparison.OrdinalIgnoreCase) && txMatch.Success)
+            {
+                return new RedirectStepResult(Uri.UnescapeDataString(txMatch.Groups[1].Value), null, null);
+            }
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+            req.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+
+            using var resp = await loginClient.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            if (IsRedirectStatus(resp.StatusCode))
+            {
+                var location = resp.Headers.Location?.ToString();
+                if (string.IsNullOrWhiteSpace(location) &&
+                    resp.Headers.TryGetValues("Location", out var locVals))
+                {
+                    location = locVals.FirstOrDefault();
+                }
+
+                if (string.IsNullOrWhiteSpace(location))
+                {
+                    return new RedirectStepResult(null, null, $"DR returnerede redirect (HTTP {(int)resp.StatusCode}) uden Location.");
+                }
+
+                if (!Uri.TryCreate(uri, location, out var nextUri))
+                {
+                    return new RedirectStepResult(null, null, "Kunne ikke tolke redirect-URL fra DR.");
+                }
+
+                if (IsCallbackUri(nextUri))
+                {
+                    return new RedirectStepResult(null, nextUri.ToString(), null);
+                }
+
+                currentUrl = nextUri.ToString();
+                continue;
+            }
+
+            if (resp.IsSuccessStatusCode)
+            {
+                var reqUri = resp.RequestMessage?.RequestUri ?? uri;
+                var matchFinal = TxIdRegex.Match(reqUri.AbsolutePath);
+                if (matchFinal.Success)
+                {
+                    return new RedirectStepResult(Uri.UnescapeDataString(matchFinal.Groups[1].Value), null, null);
+                }
+
+                return new RedirectStepResult(null, null, $"Uventet side under DR-login: {reqUri.Host}{reqUri.AbsolutePath}");
+            }
+
+            var errBody = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var errShort = errBody.Length > 180 ? errBody.Substring(0, 180) : errBody;
+            return new RedirectStepResult(null, null, $"DR-login svarede HTTP {(int)resp.StatusCode}: {errShort}");
+        }
+
+        return new RedirectStepResult(null, null, "For mange redirects under DR-login.");
+    }
+
+    private static async Task<GraphQlResult> SendGraphQlAsync(
+        HttpClient loginClient,
+        string query,
+        object variables,
+        string referer,
+        CancellationToken cancellationToken)
+    {
+        var payload = JsonSerializer.Serialize(new { query, variables });
+        using var req = new HttpRequestMessage(HttpMethod.Post, LoginGraphQlEndpoint)
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+        };
+        req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+        req.Headers.TryAddWithoutValidation("Accept", "application/json");
+        req.Headers.TryAddWithoutValidation("Origin", LoginBaseUrl);
+        req.Headers.TryAddWithoutValidation("Referer", referer);
+
+        using var resp = await loginClient.SendAsync(req, cancellationToken).ConfigureAwait(false);
+        var raw = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return new GraphQlResult(false, default, $"DR GraphQL svarede HTTP {(int)resp.StatusCode}");
+        }
+
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        if (root.TryGetProperty("errors", out var errors) &&
+            errors.ValueKind == JsonValueKind.Array &&
+            errors.GetArrayLength() > 0)
+        {
+            var firstErr = errors[0];
+            var msg = firstErr.ValueKind == JsonValueKind.Object ? GetString(firstErr, "message") : null;
+            return new GraphQlResult(false, default, $"DR GraphQL-fejl: {msg ?? "ukendt fejl"}");
+        }
+
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+        {
+            return new GraphQlResult(false, default, "DR GraphQL manglede data-objekt i svaret.");
+        }
+
+        return new GraphQlResult(true, data.Clone(), null);
+    }
+
+    private static bool IsRedirectStatus(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.MovedPermanently
+            or HttpStatusCode.Found
+            or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect;
+
+    private static bool IsCallbackUri(Uri uri) =>
+        (uri.Host.Equals("www.dr.dk", StringComparison.OrdinalIgnoreCase) ||
+         uri.Host.Equals("dr.dk", StringComparison.OrdinalIgnoreCase)) &&
+        uri.AbsolutePath.StartsWith("/drtv/callback", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ExtractCallbackError(string url)
+    {
+        var qs = ParseQueryFromUrl(url);
+        if (!qs.TryGetValue("error", out var err) || string.IsNullOrWhiteSpace(err))
+        {
+            return null;
+        }
+
+        qs.TryGetValue("error_description", out var desc);
+        return string.IsNullOrWhiteSpace(desc)
+            ? $"DR OIDC-fejl: {err}"
+            : $"DR OIDC-fejl ({err}): {desc}";
+    }
+
+    private static Dictionary<string, string> ParseQueryFromUrl(string url)
+    {
+        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return dict;
+        }
+
+        var query = uri.Query;
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return dict;
+        }
+
+        foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var idx = pair.IndexOf('=', StringComparison.Ordinal);
+            if (idx <= 0)
+            {
+                continue;
+            }
+
+            var key = Uri.UnescapeDataString(pair.Substring(0, idx).Replace('+', ' '));
+            var val = Uri.UnescapeDataString(pair.Substring(idx + 1).Replace('+', ' '));
+            dict[key] = val;
+        }
+
+        return dict;
+    }
+
+    private static string Base64UrlEncode(byte[] bytes) =>
+        Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static DateTime ResolveTokenExpiryUtc(string jwtToken, string fallbackUtcText)
+    {
+        if (!string.IsNullOrWhiteSpace(jwtToken))
+        {
+            var parts = jwtToken.Split('.');
+            if (parts.Length == 3)
+            {
+                try
+                {
+                    var payload = parts[1].Replace('-', '+').Replace('_', '/');
+                    switch (payload.Length % 4)
+                    {
+                        case 2: payload += "=="; break;
+                        case 3: payload += "="; break;
+                    }
+
+                    var jsonBytes = Convert.FromBase64String(payload);
+                    using var doc = JsonDocument.Parse(jsonBytes);
+                    if (doc.RootElement.TryGetProperty("exp", out var expProp) && expProp.TryGetInt64(out var expUnix))
+                    {
+                        return DateTimeOffset.FromUnixTimeSeconds(expUnix).UtcDateTime.AddSeconds(-60);
+                    }
+                }
+                catch
+                {
+                    // Ignorér ugyldig JWT-payload og brug fallback
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(fallbackUtcText) &&
+            DateTime.TryParseExact(
+                fallbackUtcText.Replace(" UTC", string.Empty, StringComparison.OrdinalIgnoreCase).Trim(),
+                "yyyy-MM-dd HH:mm",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out var parsed))
+        {
+            return parsed;
+        }
+
+        return DateTime.UtcNow.AddMinutes(30);
+    }
+
+    private async Task<StreamResolution> FetchVideosEndpointAsync(
+        string itemId,
+        string? token,
+        bool isAccountEndpoint,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        var routePrefix = isAccountEndpoint ? "account/items" : "items";
+        var subSuffix = isAccountEndpoint ? "&sub=Registered" : string.Empty;
+
+        foreach (var resolution in VideoResolutions)
+        {
+            var url = $"{PlatformApi}/{routePrefix}/{Uri.EscapeDataString(itemId)}/videos?{VideoParams}&resolution={resolution}{subSuffix}";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+            req.Headers.TryAddWithoutValidation("Accept", "application/json");
+            req.Headers.TryAddWithoutValidation("Origin", "https://www.dr.dk");
+            req.Headers.TryAddWithoutValidation("Referer", "https://www.dr.dk/");
+
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+
+            using var resp = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                return StreamResolution.AuthFail(
+                    $"DR TV afviste login-token (HTTP {(int)resp.StatusCode}).");
+            }
+
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+            {
+                return StreamResolution.Fail("Programmet er ikke tilgængeligt til afspilning (HTTP 404)");
+            }
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                return StreamResolution.Fail($"DR TV videosvar HTTP {(int)resp.StatusCode}");
+            }
+
+            var raw = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return StreamResolution.Fail("Uventet videosvar fra DR TV API");
+            }
+
+            var parsed = SelectBestHlsStream(doc.RootElement);
+            if (parsed.Success)
+            {
+                return parsed;
+            }
+        }
+
+        return StreamResolution.Fail("Ingen DRM-fri HLS-stream fundet for programmet");
+    }
+
+    private StreamResolution SelectBestHlsStream(JsonElement array)
+    {
+        var candidates = new List<(int Priority, string Url, string Subtitle)>();
+
+        foreach (var v in array.EnumerateArray())
+        {
+            if (v.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var drm = GetString(v, "drm");
+            if (!string.IsNullOrWhiteSpace(drm) && !string.Equals(drm, "None", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var streamUrl = GetString(v, "url");
+            if (string.IsNullOrWhiteSpace(streamUrl))
+            {
+                continue;
+            }
+
+            var fmt = (GetString(v, "format") ?? string.Empty).ToLowerInvariant();
+            if (!fmt.Contains("hls", StringComparison.Ordinal) &&
+                !streamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var accessService = GetString(v, "accessService");
+            var priority = string.Equals(accessService, "StandardVideo", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+            var subtitleUrl = FindDanishSubtitleUrl(v);
+            candidates.Add((priority, streamUrl, subtitleUrl));
+        }
+
+        if (candidates.Count == 0)
+        {
+            return StreamResolution.Fail("Ingen DRM-fri HLS-stream fundet");
+        }
+
+        var best = candidates.OrderBy(c => c.Priority).First();
+        if (!IsAllowedStreamHost(best.Url))
+        {
+            return StreamResolution.Fail("Stream-vært ikke på tilladt liste");
+        }
+
+        return StreamResolution.Ok(best.Url, best.Subtitle);
+    }
+
+    private async Task<List<DiscoveredItem>> DiscoverItemsAsync(
+        string input,
+        int maxItems,
+        string contentFilter,
+        Dictionary<string, SeriesMeta?> seriesCache,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        var items = new List<DiscoveredItem>();
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visitedContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var budget = new DiscoveryBudget();
+
+        void AddPlayable(string? id, MediaItemKind kind, SeriesMeta? parentSeries, int? seasonNumber, int? episodeNumber)
+        {
+            if (string.IsNullOrWhiteSpace(id) || !SafeItemIdRegex.IsMatch(id))
+            {
+                return;
+            }
+
+            if (!MatchesContentFilter(kind, contentFilter))
+            {
+                return;
+            }
+
+            if (seenIds.Add(id))
+            {
+                items.Add(new DiscoveredItem(id, kind, parentSeries, seasonNumber, episodeNumber));
+            }
+        }
+
+        if (Guid.TryParse(input, out _))
+        {
+            // Hent fuld type via metadata-kald bagefter
+            if (seenIds.Add(input))
+            {
+                items.Add(new DiscoveredItem(input, MediaItemKind.Movie, null, null, null));
+            }
+
+            return items;
+        }
+
+        string? pagePath = null;
+        if (DigitsOnlyRegex.IsMatch(input))
+        {
+            pagePath = $"/se/{input}";
+        }
+        else if (Uri.TryCreate(input, UriKind.Absolute, out var uri))
+        {
+            pagePath = NormalizeDrPagePath(uri);
+        }
+
+        if (string.IsNullOrWhiteSpace(pagePath))
+        {
+            return items;
+        }
+
+        var pageUrl = $"{PlatformApi}/page?{CatalogParams}&list_page_size=24&max_list_prefetch=20&path={Uri.EscapeDataString(pagePath)}&sub=Anonymous&text_entry_format=html";
+        var pendingLists = new List<PendingList>();
+        var containerQueue = new List<ContainerRef>();
+
+        using (var doc = JsonDocument.Parse(await SendGetStringAsync(pageUrl, http, cancellationToken).ConfigureAwait(false)))
+        {
+            var root = doc.RootElement;
+            if (root.TryGetProperty("item", out var pageItem) && pageItem.ValueKind == JsonValueKind.Object)
+            {
+                ClassifyItem(pageItem, contentFilter, null, null, AddPlayable, containerQueue);
+            }
+
+            if (root.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in entries.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    if (entry.TryGetProperty("item", out var entryItem) && entryItem.ValueKind == JsonValueKind.Object)
+                    {
+                        ClassifyItem(entryItem, contentFilter, null, null, AddPlayable, containerQueue);
+                    }
+
+                    if (entry.TryGetProperty("list", out var listObj) && listObj.ValueKind == JsonValueKind.Object)
+                    {
+                        CollectListItems(listObj, contentFilter, AddPlayable, containerQueue, pendingLists);
+                    }
+                }
+            }
+        }
+
+        foreach (var container in containerQueue)
+        {
+            if (items.Count >= maxItems || budget.ContainerCalls >= 30)
+            {
+                break;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            await ExpandContainerAsync(
+                container.Id,
+                maxItems,
+                contentFilter,
+                container.ParentSeries,
+                container.SeasonNumber,
+                () => items.Count,
+                AddPlayable,
+                visitedContainers,
+                seriesCache,
+                budget,
+                http,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var pending in pendingLists)
+        {
+            if (items.Count >= maxItems || budget.ListCalls >= 15)
+            {
+                break;
+            }
+
+            for (var page = pending.NextPage; page <= pending.TotalPages && items.Count < maxItems && budget.ListCalls < 15; page++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                budget.ListCalls++;
+                var listUrl = $"{PlatformApi}/lists/{Uri.EscapeDataString(pending.ListId)}?{CatalogParams}&page={page}&page_size=24&sub=Anonymous";
+                try
+                {
+                    var extraContainers = new List<ContainerRef>();
+                    using var doc = JsonDocument.Parse(await SendGetStringAsync(listUrl, http, cancellationToken).ConfigureAwait(false));
+                    if (doc.RootElement.TryGetProperty("items", out var itemsProp) && itemsProp.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in itemsProp.EnumerateArray())
+                        {
+                            ClassifyItem(item, contentFilter, null, null, AddPlayable, extraContainers);
+                        }
+                    }
+
+                    foreach (var container in extraContainers)
+                    {
+                        if (items.Count >= maxItems || budget.ContainerCalls >= 30)
+                        {
+                            break;
+                        }
+
+                        await ExpandContainerAsync(
+                            container.Id,
+                            maxItems,
+                            contentFilter,
+                            container.ParentSeries,
+                            container.SeasonNumber,
+                            () => items.Count,
+                            AddPlayable,
+                            visitedContainers,
+                            seriesCache,
+                            budget,
+                            http,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                    break;
+                }
+            }
+        }
+
+        return items;
+    }
+
+    private static string NormalizeDrPagePath(Uri uri)
+    {
+        var path = uri.AbsolutePath;
+        if (string.IsNullOrWhiteSpace(path) ||
+            path.Equals("/drtv", StringComparison.OrdinalIgnoreCase) ||
+            path.Equals("/drtv/", StringComparison.OrdinalIgnoreCase))
+        {
+            return "/";
+        }
+
+        if (path.StartsWith("/drtv/", StringComparison.OrdinalIgnoreCase))
+        {
+            path = path.Substring("/drtv".Length);
+        }
+
+        return path.Length > 1 ? path.TrimEnd('/') : path;
+    }
+
+    private static void ClassifyItem(
+        JsonElement item,
+        string contentFilter,
+        SeriesMeta? parentSeries,
+        int? parentSeasonNumber,
+        Action<string?, MediaItemKind, SeriesMeta?, int?, int?> addPlayable,
+        List<ContainerRef> containerQueue)
+    {
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        var id = GetString(item, "id");
+        var type = (GetString(item, "type") ?? string.Empty).ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(id) || !SafeItemIdRegex.IsMatch(id))
+        {
+            return;
+        }
+
+        if (type is "program" or "movie")
+        {
+            addPlayable(id, MediaItemKind.Movie, null, null, null);
+        }
+        else if (type == "episode")
+        {
+            var sNum = ExtractSeasonNumber(item, parentSeasonNumber);
+            var eNum = ExtractPositiveInt(item, "episodeNumber");
+            addPlayable(id, MediaItemKind.Episode, parentSeries, sNum, eNum);
+        }
+        else if (type is "show" or "series" or "season")
+        {
+            if (string.Equals(contentFilter, "movies", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var sNum = type == "season" ? ExtractSeasonNumber(item, parentSeasonNumber) : parentSeasonNumber;
+            if (!containerQueue.Any(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase)))
+            {
+                containerQueue.Add(new ContainerRef(id, parentSeries, sNum));
+            }
+        }
+    }
+
+    private static void CollectListItems(
+        JsonElement listObj,
+        string contentFilter,
+        Action<string?, MediaItemKind, SeriesMeta?, int?, int?> addPlayable,
+        List<ContainerRef> containerQueue,
+        List<PendingList> pendingLists)
+    {
+        var listId = GetString(listObj, "id");
+        var hadItems = false;
+
+        if (listObj.TryGetProperty("items", out var itemsProp) && itemsProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in itemsProp.EnumerateArray())
+            {
+                hadItems = true;
+                ClassifyItem(item, contentFilter, null, null, addPlayable, containerQueue);
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(listId))
+        {
+            return;
+        }
+
+        var page = 1;
+        var totalPages = 1;
+        if (listObj.TryGetProperty("paging", out var pagingProp) && pagingProp.ValueKind == JsonValueKind.Object)
+        {
+            if (pagingProp.TryGetProperty("page", out var pVal) && pVal.TryGetInt32(out var pNum) && pNum >= 1)
+            {
+                page = pNum;
+            }
+
+            if (pagingProp.TryGetProperty("total", out var tVal) && tVal.TryGetInt32(out var tNum) && tNum >= 1)
+            {
+                totalPages = tNum;
+            }
+        }
+
+        if (!hadItems)
+        {
+            pendingLists.Add(new PendingList(listId, 1, Math.Min(totalPages, 5)));
+        }
+        else if (page < totalPages)
+        {
+            pendingLists.Add(new PendingList(listId, page + 1, Math.Min(totalPages, page + 5)));
+        }
+    }
+
+    private async Task ExpandContainerAsync(
+        string containerId,
+        int maxItems,
+        string contentFilter,
+        SeriesMeta? parentSeries,
+        int? parentSeasonNumber,
+        Func<int> currentCount,
+        Action<string?, MediaItemKind, SeriesMeta?, int?, int?> addPlayable,
+        HashSet<string> visitedContainers,
+        Dictionary<string, SeriesMeta?> seriesCache,
+        DiscoveryBudget budget,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        if (currentCount() >= maxItems || !visitedContainers.Add(containerId) || budget.ContainerCalls >= 30)
+        {
+            return;
+        }
+
+        budget.ContainerCalls++;
+        var url = $"{PlatformApi}/items/{Uri.EscapeDataString(containerId)}?{CatalogParams}&expand=all&sub=Anonymous";
+
+        try
+        {
+            using var doc = JsonDocument.Parse(await SendGetStringAsync(url, http, cancellationToken).ConfigureAwait(false));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            var type = (GetString(root, "type") ?? string.Empty).ToLowerInvariant();
+            if (type is "program" or "movie")
+            {
+                addPlayable(GetString(root, "id"), MediaItemKind.Movie, null, null, null);
+                return;
+            }
+
+            if (type == "episode")
+            {
+                var sNum = ExtractSeasonNumber(root, parentSeasonNumber);
+                var eNum = ExtractPositiveInt(root, "episodeNumber");
+                addPlayable(GetString(root, "id"), MediaItemKind.Episode, parentSeries, sNum, eNum);
+                return;
+            }
+
+            var currentSeries = parentSeries;
+            var currentSeasonNumber = parentSeasonNumber;
+
+            if (type is "show" or "series")
+            {
+                currentSeries = BuildSeriesMeta(root, containerId);
+                seriesCache[currentSeries.Id] = currentSeries;
+            }
+            else if (type == "season")
+            {
+                currentSeasonNumber = ExtractSeasonNumber(root, parentSeasonNumber);
+                if (currentSeries == null)
+                {
+                    var showId = GetString(root, "showId");
+                    if (!string.IsNullOrWhiteSpace(showId))
+                    {
+                        currentSeries = await FetchSeriesMetaAsync(showId, seriesCache, http, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
+
+            var nestedContainers = new List<ContainerRef>();
+            CollectChildArray(root, "episodes", contentFilter, currentSeries, currentSeasonNumber, addPlayable, nestedContainers);
+            CollectChildArray(root, "seasons", contentFilter, currentSeries, currentSeasonNumber, addPlayable, nestedContainers);
+
+            foreach (var childContainer in nestedContainers)
+            {
+                if (currentCount() >= maxItems || budget.ContainerCalls >= 30)
+                {
+                    break;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                await ExpandContainerAsync(
+                    childContainer.Id,
+                    maxItems,
+                    contentFilter,
+                    childContainer.ParentSeries,
+                    childContainer.SeasonNumber,
+                    currentCount,
+                    addPlayable,
+                    visitedContainers,
+                    seriesCache,
+                    budget,
+                    http,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Ignorér enkelte serier/sæsoner som ikke kan udfoldes
+        }
+    }
+
+    private static void CollectChildArray(
+        JsonElement parent,
+        string propName,
+        string contentFilter,
+        SeriesMeta? parentSeries,
+        int? parentSeasonNumber,
+        Action<string?, MediaItemKind, SeriesMeta?, int?, int?> addPlayable,
+        List<ContainerRef> nestedContainers)
+    {
+        if (!parent.TryGetProperty(propName, out var container))
+        {
+            return;
+        }
+
+        JsonElement array;
+        if (container.ValueKind == JsonValueKind.Array)
+        {
+            array = container;
+        }
+        else if (container.ValueKind == JsonValueKind.Object &&
+                 container.TryGetProperty("items", out var itemsProp) &&
+                 itemsProp.ValueKind == JsonValueKind.Array)
+        {
+            array = itemsProp;
+        }
+        else
+        {
+            return;
+        }
+
+        foreach (var child in array.EnumerateArray())
+        {
+            ClassifyItem(child, contentFilter, parentSeries, parentSeasonNumber, addPlayable, nestedContainers);
+        }
+    }
+
+    private async Task<MediaItemInfo?> FetchItemMetadataAsync(
+        DiscoveredItem discovered,
+        Dictionary<string, SeriesMeta?> seriesCache,
+        Dictionary<string, int?> seasonCache,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        var raw = await SendGetStringAsync($"{PlatformApi}/items/{Uri.EscapeDataString(discovered.Id)}?{CatalogParams}&sub=Anonymous", http, cancellationToken).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var type = (GetString(root, "type") ?? string.Empty).ToLowerInvariant();
+        var showId = GetString(root, "showId") ?? discovered.ParentSeries?.Id ?? string.Empty;
+        var isEpisode = type == "episode" || discovered.Kind == MediaItemKind.Episode || !string.IsNullOrWhiteSpace(showId);
+
+        var fullTitle = GetString(root, "title") ?? GetString(root, "contextualTitle") ?? $"DR TV {discovered.Id}";
+        var desc = GetString(root, "description") ?? GetString(root, "shortDescription") ?? string.Empty;
+        var year = ExtractYear(root);
+        var cover = ResolveCoverUrl(root);
+        var backdrop = ResolveBackdropUrl(root);
+
+        if (isEpisode && !string.IsNullOrWhiteSpace(showId))
+        {
+            var series = discovered.ParentSeries;
+            if (series == null || !string.Equals(series.Id, showId, StringComparison.OrdinalIgnoreCase))
+            {
+                series = await FetchSeriesMetaAsync(showId, seriesCache, http, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (series != null)
+            {
+                var seasonNumber = ExtractSeasonNumber(root, discovered.SeasonNumber);
+                if (!seasonNumber.HasValue)
+                {
+                    var seasonId = GetString(root, "seasonId");
+                    if (!string.IsNullOrWhiteSpace(seasonId))
+                    {
+                        seasonNumber = await FetchSeasonNumberAsync(seasonId, seasonCache, http, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
+                var episodeNumber = ExtractPositiveInt(root, "episodeNumber") ?? discovered.EpisodeNumber;
+                if (episodeNumber is <= 0)
+                {
+                    episodeNumber = null;
+                }
+
+                var episodeTitle = ResolveEpisodeTitle(root, fullTitle, series.Title);
+
+                return new MediaItemInfo
+                {
+                    Kind = MediaItemKind.Episode,
+                    Provider = ProviderKey,
+                    ItemId = discovered.Id,
+                    Title = fullTitle,
+                    EpisodeTitle = episodeTitle,
+                    Description = desc,
+                    Year = year ?? series.Year,
+                    CoverUrl = cover,
+                    BackdropUrl = backdrop,
+                    SeriesId = series.Id,
+                    SeriesTitle = series.Title,
+                    SeriesDescription = series.Description,
+                    SeriesYear = series.Year,
+                    SeriesCoverUrl = series.CoverUrl,
+                    SeriesBackdropUrl = series.BackdropUrl,
+                    SeasonNumber = seasonNumber ?? 1,
+                    EpisodeNumber = episodeNumber,
+                };
+            }
+        }
+
+        return new MediaItemInfo
+        {
+            Kind = MediaItemKind.Movie,
+            Provider = ProviderKey,
+            ItemId = discovered.Id,
+            Title = fullTitle,
+            Description = desc,
+            Year = year,
+            CoverUrl = cover,
+            BackdropUrl = backdrop,
+        };
+    }
+
+    private async Task<SeriesMeta?> FetchSeriesMetaAsync(
+        string showId,
+        Dictionary<string, SeriesMeta?> seriesCache,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        if (seriesCache.TryGetValue(showId, out var cached))
+        {
+            return cached;
+        }
+
+        try
+        {
+            var raw = await SendGetStringAsync($"{PlatformApi}/items/{Uri.EscapeDataString(showId)}?{CatalogParams}&sub=Anonymous", http, cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                seriesCache[showId] = null;
+                return null;
+            }
+
+            var meta = BuildSeriesMeta(doc.RootElement, showId);
+            seriesCache[showId] = meta;
+            return meta;
+        }
+        catch
+        {
+            seriesCache[showId] = null;
+            return null;
+        }
+    }
+
+    private async Task<int?> FetchSeasonNumberAsync(
+        string seasonId,
+        Dictionary<string, int?> seasonCache,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        if (seasonCache.TryGetValue(seasonId, out var cached))
+        {
+            return cached;
+        }
+
+        try
+        {
+            var raw = await SendGetStringAsync($"{PlatformApi}/items/{Uri.EscapeDataString(seasonId)}?{CatalogParams}&sub=Anonymous", http, cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(raw);
+            var num = doc.RootElement.ValueKind == JsonValueKind.Object
+                ? ExtractPositiveInt(doc.RootElement, "seasonNumber")
+                : null;
+            seasonCache[seasonId] = num;
+            return num;
+        }
+        catch
+        {
+            seasonCache[seasonId] = null;
+            return null;
+        }
+    }
+
+    private static SeriesMeta BuildSeriesMeta(JsonElement root, string fallbackId)
+    {
+        var id = GetString(root, "id") ?? fallbackId;
+        var title = GetString(root, "title") ?? GetString(root, "contextualTitle") ?? $"DR TV Serie {id}";
+        var desc = GetString(root, "description") ?? GetString(root, "shortDescription") ?? string.Empty;
+        var year = ExtractYear(root);
+        var cover = ResolveCoverUrl(root);
+        var backdrop = ResolveBackdropUrl(root);
+        return new SeriesMeta(id, title, desc, year, cover, backdrop);
+    }
+
+    private static string ResolveEpisodeTitle(JsonElement root, string fullTitle, string seriesTitle)
+    {
+        var epName = GetString(root, "episodeName");
+        if (!string.IsNullOrWhiteSpace(epName))
+        {
+            return epName.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(seriesTitle) &&
+            fullTitle.StartsWith(seriesTitle, StringComparison.OrdinalIgnoreCase))
+        {
+            var remainder = fullTitle.Substring(seriesTitle.Length).TrimStart(' ', ':', '-', '–', '|');
+            if (!string.IsNullOrWhiteSpace(remainder))
+            {
+                return remainder;
+            }
+        }
+
+        return fullTitle;
+    }
+
+    private static string NormalizeContentFilter(string? raw)
+    {
+        var val = (raw ?? "auto").Trim().ToLowerInvariant();
+        return val is "movies" or "series" ? val : "auto";
+    }
+
+    private static bool MatchesContentFilter(MediaItemKind kind, string filter) =>
+        filter switch
+        {
+            "movies" => kind == MediaItemKind.Movie,
+            "series" => kind == MediaItemKind.Episode,
+            _ => true,
+        };
+
+    private static string FormatDisplayTitle(MediaItemInfo item) =>
+        item.Kind == MediaItemKind.Episode && !string.IsNullOrWhiteSpace(item.SeriesTitle)
+            ? $"{item.SeriesTitle} - {item.EpisodeTitle}"
+            : item.Title;
+
+    private static string CleanBearerToken(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed.Substring("Bearer ".Length).Trim();
+        }
+
+        return trimmed;
+    }
+
+    private static async Task<string> SendGetStringAsync(string url, HttpClient http, CancellationToken cancellationToken)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+        req.Headers.TryAddWithoutValidation("Accept", "application/json");
+        req.Headers.TryAddWithoutValidation("Origin", "https://www.dr.dk");
         req.Headers.TryAddWithoutValidation("Referer", "https://www.dr.dk/");
-        if (headers != null)
-        {
-            foreach (var kv in headers)
-            {
-                req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-            }
-        }
 
         using var resp = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
@@ -465,17 +1841,85 @@ public class DrtvAdapter : IWebKildeAdapter
         return null;
     }
 
-    private static string ResolveImageUrl(JsonElement root)
+    private static string? GetStringIgnoreCase(JsonElement obj, string propName)
+    {
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propName, StringComparison.OrdinalIgnoreCase) &&
+                prop.Value.ValueKind == JsonValueKind.String)
+            {
+                return prop.Value.GetString();
+            }
+        }
+
+        return null;
+    }
+
+    private static int? ExtractPositiveInt(JsonElement obj, string propName)
+    {
+        if (!obj.TryGetProperty(propName, out var prop))
+        {
+            return null;
+        }
+
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var num) && num >= 0)
+        {
+            return num;
+        }
+
+        if (prop.ValueKind == JsonValueKind.String &&
+            int.TryParse(prop.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) &&
+            parsed >= 0)
+        {
+            return parsed;
+        }
+
+        return null;
+    }
+
+    private static int? ExtractSeasonNumber(JsonElement root, int? fallback)
+    {
+        var direct = ExtractPositiveInt(root, "seasonNumber");
+        if (direct.HasValue)
+        {
+            return direct;
+        }
+
+        if (root.TryGetProperty("season", out var seasonObj) && seasonObj.ValueKind == JsonValueKind.Object)
+        {
+            var nested = ExtractPositiveInt(seasonObj, "seasonNumber");
+            if (nested.HasValue)
+            {
+                return nested;
+            }
+        }
+
+        return fallback;
+    }
+
+    private static int? ExtractYear(JsonElement root)
+    {
+        var year = ExtractPositiveInt(root, "releaseYear");
+        return year is > 1900 and < 2100 ? year : null;
+    }
+
+    private static string ResolveCoverUrl(JsonElement root) =>
+        ResolveImageByOrder(root, new[] { "poster", "tile", "wallpaper", "square" });
+
+    private static string ResolveBackdropUrl(JsonElement root) =>
+        ResolveImageByOrder(root, new[] { "wallpaper", "tile" });
+
+    private static string ResolveImageByOrder(JsonElement root, string[] preferredKeys)
     {
         if (!root.TryGetProperty("images", out var images) || images.ValueKind != JsonValueKind.Object)
         {
             return string.Empty;
         }
 
-        foreach (var key in new[] { "poster", "tile", "wallpaper", "square" })
+        foreach (var key in preferredKeys)
         {
-            var url = GetString(images, key);
-            if (!string.IsNullOrWhiteSpace(url) && url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            var url = TryExtractHttpsUrl(images, key);
+            if (!string.IsNullOrWhiteSpace(url))
             {
                 return url;
             }
@@ -483,14 +1927,33 @@ public class DrtvAdapter : IWebKildeAdapter
 
         foreach (var prop in images.EnumerateObject())
         {
-            if (prop.Value.ValueKind == JsonValueKind.String)
+            var url = TryExtractHttpsUrl(images, prop.Name);
+            if (!string.IsNullOrWhiteSpace(url))
             {
-                var url = prop.Value.GetString();
-                if (!string.IsNullOrWhiteSpace(url) && url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                {
-                    return url;
-                }
+                return url;
             }
+        }
+
+        return string.Empty;
+    }
+
+    private static string TryExtractHttpsUrl(JsonElement obj, string propName)
+    {
+        if (!obj.TryGetProperty(propName, out var prop))
+        {
+            return string.Empty;
+        }
+
+        if (prop.ValueKind == JsonValueKind.String)
+        {
+            var val = prop.GetString();
+            return (!string.IsNullOrWhiteSpace(val) && val.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) ? val : string.Empty;
+        }
+
+        if (prop.ValueKind == JsonValueKind.Object)
+        {
+            var val = GetString(prop, "link") ?? GetString(prop, "url");
+            return (!string.IsNullOrWhiteSpace(val) && val.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) ? val : string.Empty;
         }
 
         return string.Empty;
@@ -503,7 +1966,9 @@ public class DrtvAdapter : IWebKildeAdapter
             return string.Empty;
         }
 
-        string fallback = string.Empty;
+        var bestScore = int.MaxValue;
+        var bestUrl = string.Empty;
+
         foreach (var sub in subs.EnumerateArray())
         {
             if (sub.ValueKind != JsonValueKind.Object)
@@ -511,26 +1976,75 @@ public class DrtvAdapter : IWebKildeAdapter
                 continue;
             }
 
+            if (sub.TryGetProperty("isHardSubs", out var hardProp) && hardProp.ValueKind == JsonValueKind.True)
+            {
+                continue;
+            }
+
             var subUrl = GetString(sub, "link") ?? GetString(sub, "url");
-            if (string.IsNullOrWhiteSpace(subUrl) || !subUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(subUrl) ||
+                !subUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                !subUrl.Contains(".vtt", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
             var lang = (GetString(sub, "language") ?? string.Empty).ToLowerInvariant();
-            if (lang.StartsWith("da", StringComparison.Ordinal))
+            var isHoH = lang.Contains("hardofhearing", StringComparison.Ordinal) ||
+                        lang.Contains("combined", StringComparison.Ordinal) ||
+                        subUrl.Contains("hardofhearing", StringComparison.OrdinalIgnoreCase);
+
+            int score;
+            if ((lang == "danishlanguagesubtitles" || lang.StartsWith("da", StringComparison.Ordinal)) && !isHoH)
             {
-                return subUrl;
+                score = 0;
+            }
+            else if (lang.Contains("foreign", StringComparison.Ordinal) && !isHoH)
+            {
+                score = 1;
+            }
+            else if (lang.Contains("combined", StringComparison.Ordinal) || lang.StartsWith("da", StringComparison.Ordinal))
+            {
+                score = 2;
+            }
+            else
+            {
+                score = 3;
             }
 
-            if (string.IsNullOrEmpty(fallback) && subUrl.Contains(".vtt", StringComparison.OrdinalIgnoreCase))
+            if (score < bestScore)
             {
-                fallback = subUrl;
+                bestScore = score;
+                bestUrl = subUrl;
             }
         }
 
-        return fallback;
+        return bestUrl;
     }
 
-    private sealed record DrtvMeta(string Title, string Description, int? Year, string CoverUrl, string ResolutionId);
+    private sealed record SeriesMeta(string Id, string Title, string Description, int? Year, string CoverUrl, string BackdropUrl);
+
+    private sealed record ContainerRef(string Id, SeriesMeta? ParentSeries, int? SeasonNumber);
+
+    private sealed record DiscoveredItem(string Id, MediaItemKind Kind, SeriesMeta? ParentSeries, int? SeasonNumber, int? EpisodeNumber);
+
+    private sealed record PendingList(string ListId, int NextPage, int TotalPages);
+
+    private sealed record TokenOutcome(bool Success, string? Token, string? Error)
+    {
+        public static TokenOutcome Ok(string token) => new TokenOutcome(true, token, null);
+
+        public static TokenOutcome Fail(string error) => new TokenOutcome(false, null, error);
+    }
+
+    private sealed record RedirectStepResult(string? TransactionId, string? CallbackUrl, string? Error);
+
+    private sealed record GraphQlResult(bool Success, JsonElement DataObject, string? Error);
+
+    private sealed class DiscoveryBudget
+    {
+        public int ContainerCalls { get; set; }
+
+        public int ListCalls { get; set; }
+    }
 }

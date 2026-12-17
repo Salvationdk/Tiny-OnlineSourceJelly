@@ -22,63 +22,104 @@ public class ExportSummary
     public int RemovedCount { get; set; }
 }
 
+public class ExportedEntry
+{
+    public string Kind { get; set; } = "Movie";
+
+    public string ItemDir { get; set; } = string.Empty;
+
+    public string FileBase { get; set; } = string.Empty;
+
+    public string SeriesDir { get; set; } = string.Empty;
+
+    public string SeasonDir { get; set; } = string.Empty;
+}
+
 public static class LibraryExporter
 {
-    private const string StateFileName = ".tinyonlinesource-state.json";
+    private const string StateDirName = ".tinyonlinesource-state";
+    private const string MoviesFolderName = "Film";
+    private const string SeriesFolderName = "Serier";
+
     private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
+    private static readonly char[] ExtraInvalidChars = new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' };
 
     public static async Task<ExportSummary> SyncSourceAsync(
         string outputRoot,
         string serverBaseUrl,
         SourceEntry source,
         List<MediaItemInfo> validItems,
+        bool separateMoviesAndSeriesFolders,
         bool removeInvalid,
         HttpClient http,
         CancellationToken cancellationToken)
     {
         var summary = new ExportSummary { ValidCount = validItems.Count };
-        var sourceDir = Path.GetFullPath(Path.Combine(outputRoot, SanitizeName(source.Name, "Kilde")));
+        var sep = Path.DirectorySeparatorChar;
         var rootFull = Path.GetFullPath(outputRoot);
-        if (!sourceDir.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException("Ugyldig kildemappe uden for output-mappen.");
-        }
+        var rootPrefix = rootFull.EndsWith(sep) ? rootFull : rootFull + sep;
+        Directory.CreateDirectory(rootFull);
 
-        Directory.CreateDirectory(sourceDir);
+        var stateDir = Path.Combine(rootFull, StateDirName);
+        Directory.CreateDirectory(stateDir);
+        var safeSourceFile = $"{SanitizeName(source.Id, "source", 48)}.json";
+        var statePath = Path.Combine(stateDir, safeSourceFile);
 
-        var statePath = Path.Combine(sourceDir, StateFileName);
         var previous = LoadState(statePath);
-        var current = new Dictionary<string, string>(StringComparer.Ordinal);
+        var otherKeys = LoadOtherSourceKeys(stateDir, statePath);
+        var current = new Dictionary<string, ExportedEntry>(StringComparer.Ordinal);
+        var writtenSeries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var writtenSeasons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         var cleanBaseUrl = serverBaseUrl.TrimEnd('/');
+        var sourceFolder = SanitizeName(source.Name, "Kilde", 60);
 
         foreach (var item in validItems)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var key = $"{item.Provider}:{item.ItemId}";
-            var folderName = SanitizeName(
-                item.Year.HasValue ? $"{item.Title} ({item.Year.Value}) [{item.ItemId}]" : $"{item.Title} [{item.ItemId}]",
-                item.ItemId);
-            var itemDir = Path.Combine(sourceDir, folderName);
-            Directory.CreateDirectory(itemDir);
-
-            var baseName = SanitizeName(item.Title, item.ItemId);
             var streamTarget = item.UseRedirectEndpoint
                 ? $"{cleanBaseUrl}/TinyOnlineSource/Play/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}"
                 : item.DirectStreamUrl;
 
-            await File.WriteAllTextAsync(Path.Combine(itemDir, $"{baseName}.strm"), streamTarget, Utf8NoBom, cancellationToken).ConfigureAwait(false);
-            WriteNfo(Path.Combine(itemDir, $"{baseName}.nfo"), source.Name, item);
-
-            if (!string.IsNullOrWhiteSpace(item.CoverUrl))
+            if (string.IsNullOrWhiteSpace(streamTarget))
             {
-                await TryDownloadAsync(item.CoverUrl, Path.Combine(itemDir, "poster.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+                continue;
             }
 
-            if (!string.IsNullOrWhiteSpace(item.SubtitleUrl))
+            var key = $"{item.Provider}:{item.ItemId}";
+            ExportedEntry exportedEntry;
+
+            if (item.Kind == MediaItemKind.Episode && !string.IsNullOrWhiteSpace(item.SeriesTitle))
             {
-                var lang = string.IsNullOrWhiteSpace(item.SubtitleLanguage) ? "da" : item.SubtitleLanguage;
-                await TryDownloadAsync(item.SubtitleUrl, Path.Combine(itemDir, $"{baseName}.{lang}.vtt"), http, expectWebVtt: true, cancellationToken).ConfigureAwait(false);
+                exportedEntry = await ExportEpisodeAsync(
+                    rootFull,
+                    rootPrefix,
+                    separateMoviesAndSeriesFolders ? SeriesFolderName : sourceFolder,
+                    source.Name,
+                    item,
+                    streamTarget,
+                    writtenSeries,
+                    writtenSeasons,
+                    http,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                exportedEntry = await ExportMovieAsync(
+                    rootFull,
+                    rootPrefix,
+                    separateMoviesAndSeriesFolders ? MoviesFolderName : sourceFolder,
+                    source.Name,
+                    item,
+                    streamTarget,
+                    http,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (string.IsNullOrWhiteSpace(exportedEntry.ItemDir))
+            {
+                continue;
             }
 
             if (!previous.ContainsKey(key))
@@ -86,22 +127,20 @@ public static class LibraryExporter
                 summary.AddedCount++;
             }
 
-            current[key] = folderName;
+            current[key] = exportedEntry;
         }
 
         if (removeInvalid)
         {
             foreach (var old in previous)
             {
-                if (current.ContainsKey(old.Key))
+                if (current.ContainsKey(old.Key) || otherKeys.Contains(old.Key))
                 {
                     continue;
                 }
 
-                var oldDir = Path.GetFullPath(Path.Combine(sourceDir, old.Value));
-                if (oldDir.StartsWith(sourceDir, StringComparison.OrdinalIgnoreCase) && Directory.Exists(oldDir))
+                if (DeleteExportedEntry(rootFull, rootPrefix, old.Value))
                 {
-                    Directory.Delete(oldDir, recursive: true);
                     summary.RemovedCount++;
                 }
             }
@@ -122,13 +161,302 @@ public static class LibraryExporter
         return summary;
     }
 
-    private static void WriteNfo(string nfoPath, string sourceName, MediaItemInfo item)
+    private static async Task<ExportedEntry> ExportMovieAsync(
+        string rootFull,
+        string rootPrefix,
+        string containerFolder,
+        string sourceName,
+        MediaItemInfo item,
+        string streamTarget,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        var safeId = SanitizeName(item.ItemId, "id", 48);
+        var titleRaw = item.Year.HasValue ? $"{item.Title} ({item.Year.Value})" : item.Title;
+        var titlePart = SanitizeName(titleRaw, safeId, 60);
+        var folderName = $"{titlePart} [{safeId}]";
+
+        var itemDir = Path.GetFullPath(Path.Combine(rootFull, containerFolder, folderName));
+        if (!itemDir.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return new ExportedEntry();
+        }
+
+        Directory.CreateDirectory(itemDir);
+
+        var baseName = SanitizeName(item.Title, safeId, 80);
+        await File.WriteAllTextAsync(Path.Combine(itemDir, $"{baseName}.strm"), streamTarget, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        WriteMovieNfo(Path.Combine(itemDir, $"{baseName}.nfo"), sourceName, item);
+
+        if (!string.IsNullOrWhiteSpace(item.CoverUrl))
+        {
+            await TryDownloadAsync(item.CoverUrl, Path.Combine(itemDir, "poster.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.BackdropUrl) &&
+            !string.Equals(item.BackdropUrl, item.CoverUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            await TryDownloadAsync(item.BackdropUrl, Path.Combine(itemDir, "fanart.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.SubtitleUrl))
+        {
+            var lang = string.IsNullOrWhiteSpace(item.SubtitleLanguage) ? "da" : item.SubtitleLanguage;
+            await TryDownloadAsync(item.SubtitleUrl, Path.Combine(itemDir, $"{baseName}.{lang}.vtt"), http, expectWebVtt: true, cancellationToken).ConfigureAwait(false);
+        }
+
+        return new ExportedEntry
+        {
+            Kind = "Movie",
+            ItemDir = ToRelativeUnixPath(rootFull, itemDir),
+            FileBase = baseName,
+        };
+    }
+
+    private static async Task<ExportedEntry> ExportEpisodeAsync(
+        string rootFull,
+        string rootPrefix,
+        string containerFolder,
+        string sourceName,
+        MediaItemInfo item,
+        string streamTarget,
+        HashSet<string> writtenSeries,
+        HashSet<string> writtenSeasons,
+        HttpClient http,
+        CancellationToken cancellationToken)
+    {
+        var safeSeriesId = SanitizeName(string.IsNullOrWhiteSpace(item.SeriesId) ? item.SeriesTitle : item.SeriesId, "serie", 48);
+        var seriesTitleRaw = item.SeriesYear.HasValue ? $"{item.SeriesTitle} ({item.SeriesYear.Value})" : item.SeriesTitle;
+        var seriesTitlePart = SanitizeName(seriesTitleRaw, safeSeriesId, 55);
+        var seriesFolderName = $"{seriesTitlePart} [{safeSeriesId}]";
+
+        var seasonNum = Math.Max(0, item.SeasonNumber ?? 1);
+        var seasonFolderName = $"Season {seasonNum:D2}";
+
+        var seriesDir = Path.GetFullPath(Path.Combine(rootFull, containerFolder, seriesFolderName));
+        var seasonDir = Path.GetFullPath(Path.Combine(seriesDir, seasonFolderName));
+        if (!seriesDir.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) ||
+            !seasonDir.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return new ExportedEntry();
+        }
+
+        Directory.CreateDirectory(seriesDir);
+        Directory.CreateDirectory(seasonDir);
+
+        var seriesKey = $"{item.Provider}:{safeSeriesId}";
+        if (writtenSeries.Add(seriesKey))
+        {
+            WriteTvShowNfo(Path.Combine(seriesDir, "tvshow.nfo"), sourceName, item);
+            if (!string.IsNullOrWhiteSpace(item.SeriesCoverUrl))
+            {
+                await TryDownloadAsync(item.SeriesCoverUrl, Path.Combine(seriesDir, "poster.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!string.IsNullOrWhiteSpace(item.SeriesBackdropUrl) &&
+                !string.Equals(item.SeriesBackdropUrl, item.SeriesCoverUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                await TryDownloadAsync(item.SeriesBackdropUrl, Path.Combine(seriesDir, "fanart.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        var seasonKey = $"{seriesKey}:S{seasonNum:D2}";
+        if (writtenSeasons.Add(seasonKey))
+        {
+            WriteSeasonNfo(Path.Combine(seasonDir, "season.nfo"), seasonNum);
+        }
+
+        var safeEpId = SanitizeName(item.ItemId, "ep", 40);
+        var shortSeries = SanitizeName(item.SeriesTitle, "Serie", 35);
+        var epTitleClean = string.IsNullOrWhiteSpace(item.EpisodeTitle) ? item.Title : item.EpisodeTitle;
+        var shortEpTitle = SanitizeName(epTitleClean, safeEpId, 40);
+
+        var baseName = item.EpisodeNumber.HasValue && item.EpisodeNumber.Value > 0
+            ? $"{shortSeries} - S{seasonNum:D2}E{item.EpisodeNumber.Value:D2} - {shortEpTitle} [{safeEpId}]"
+            : $"{shortSeries} - S{seasonNum:D2} - {shortEpTitle} [{safeEpId}]";
+
+        await File.WriteAllTextAsync(Path.Combine(seasonDir, $"{baseName}.strm"), streamTarget, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        WriteEpisodeNfo(Path.Combine(seasonDir, $"{baseName}.nfo"), sourceName, item, seasonNum, epTitleClean);
+
+        var thumbUrl = !string.IsNullOrWhiteSpace(item.BackdropUrl) ? item.BackdropUrl : item.CoverUrl;
+        if (!string.IsNullOrWhiteSpace(thumbUrl))
+        {
+            await TryDownloadAsync(thumbUrl, Path.Combine(seasonDir, $"{baseName}-thumb.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.SubtitleUrl))
+        {
+            var lang = string.IsNullOrWhiteSpace(item.SubtitleLanguage) ? "da" : item.SubtitleLanguage;
+            await TryDownloadAsync(item.SubtitleUrl, Path.Combine(seasonDir, $"{baseName}.{lang}.vtt"), http, expectWebVtt: true, cancellationToken).ConfigureAwait(false);
+        }
+
+        return new ExportedEntry
+        {
+            Kind = "Episode",
+            ItemDir = ToRelativeUnixPath(rootFull, seasonDir),
+            FileBase = baseName,
+            SeriesDir = ToRelativeUnixPath(rootFull, seriesDir),
+            SeasonDir = ToRelativeUnixPath(rootFull, seasonDir),
+        };
+    }
+
+    private static bool DeleteExportedEntry(string rootFull, string rootPrefix, ExportedEntry entry)
+    {
+        var deletedAny = false;
+        var itemFull = ResolveSafePath(rootFull, rootPrefix, entry.ItemDir, minDepth: 2);
+        if (itemFull == null)
+        {
+            return false;
+        }
+
+        if (string.Equals(entry.Kind, "Episode", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Directory.Exists(itemFull) && !string.IsNullOrWhiteSpace(entry.FileBase))
+            {
+                var safeBase = entry.FileBase;
+                foreach (var ext in new[] { ".strm", ".nfo", "-thumb.jpg" })
+                {
+                    var path = Path.Combine(itemFull, safeBase + ext);
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                        deletedAny = true;
+                    }
+                }
+
+                try
+                {
+                    foreach (var vtt in Directory.EnumerateFiles(itemFull, $"{safeBase}.*.vtt"))
+                    {
+                        File.Delete(vtt);
+                        deletedAny = true;
+                    }
+                }
+                catch
+                {
+                    // Ignorér oprydningsfejl på enkelte undertekster
+                }
+            }
+
+            CleanupEmptySeasonAndSeries(rootFull, rootPrefix, entry.SeasonDir, entry.SeriesDir);
+            return deletedAny;
+        }
+
+        if (Directory.Exists(itemFull))
+        {
+            Directory.Delete(itemFull, recursive: true);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void CleanupEmptySeasonAndSeries(string rootFull, string rootPrefix, string seasonRel, string seriesRel)
+    {
+        var seasonFull = ResolveSafePath(rootFull, rootPrefix, seasonRel, minDepth: 3);
+        if (seasonFull != null && Directory.Exists(seasonFull))
+        {
+            if (!Directory.EnumerateFiles(seasonFull, "*.strm", SearchOption.AllDirectories).Any())
+            {
+                Directory.Delete(seasonFull, recursive: true);
+            }
+        }
+
+        var seriesFull = ResolveSafePath(rootFull, rootPrefix, seriesRel, minDepth: 2);
+        if (seriesFull != null && Directory.Exists(seriesFull))
+        {
+            if (!Directory.EnumerateFiles(seriesFull, "*.strm", SearchOption.AllDirectories).Any())
+            {
+                Directory.Delete(seriesFull, recursive: true);
+            }
+        }
+    }
+
+    private static string? ResolveSafePath(string rootFull, string rootPrefix, string relativeUnixPath, int minDepth)
+    {
+        if (string.IsNullOrWhiteSpace(relativeUnixPath))
+        {
+            return null;
+        }
+
+        var parts = relativeUnixPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < minDepth || parts.Any(p => p is "." or ".."))
+        {
+            return null;
+        }
+
+        var combined = Path.GetFullPath(Path.Combine(rootFull, relativeUnixPath.Replace('/', Path.DirectorySeparatorChar)));
+        return combined.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) ? combined : null;
+    }
+
+    private static string ToRelativeUnixPath(string rootFull, string fullPath) =>
+        Path.GetRelativePath(rootFull, fullPath).Replace('\\', '/');
+
+    private static void WriteMovieNfo(string nfoPath, string sourceName, MediaItemInfo item)
     {
         var doc = new XDocument(
             new XDeclaration("1.0", "utf-8", "yes"),
             new XElement(
                 "movie",
                 new XElement("title", item.Title),
+                new XElement("plot", item.Description),
+                item.Year.HasValue ? new XElement("year", item.Year.Value) : null,
+                new XElement("studio", sourceName),
+                new XElement(
+                    "uniqueid",
+                    new XAttribute("type", "tinyonlinesource"),
+                    new XAttribute("default", "true"),
+                    $"{item.Provider}:{item.ItemId}")));
+
+        using var stream = File.Create(nfoPath);
+        doc.Save(stream);
+    }
+
+    private static void WriteTvShowNfo(string nfoPath, string sourceName, MediaItemInfo item)
+    {
+        var seriesId = string.IsNullOrWhiteSpace(item.SeriesId) ? item.SeriesTitle : item.SeriesId;
+        var doc = new XDocument(
+            new XDeclaration("1.0", "utf-8", "yes"),
+            new XElement(
+                "tvshow",
+                new XElement("title", item.SeriesTitle),
+                new XElement("plot", item.SeriesDescription),
+                item.SeriesYear.HasValue ? new XElement("year", item.SeriesYear.Value) : null,
+                new XElement("studio", sourceName),
+                new XElement(
+                    "uniqueid",
+                    new XAttribute("type", "tinyonlinesource"),
+                    new XAttribute("default", "true"),
+                    $"{item.Provider}:{seriesId}")));
+
+        using var stream = File.Create(nfoPath);
+        doc.Save(stream);
+    }
+
+    private static void WriteSeasonNfo(string nfoPath, int seasonNumber)
+    {
+        var title = seasonNumber == 0 ? "Ekstra" : $"Sæson {seasonNumber}";
+        var doc = new XDocument(
+            new XDeclaration("1.0", "utf-8", "yes"),
+            new XElement(
+                "season",
+                new XElement("seasonnumber", seasonNumber),
+                new XElement("title", title)));
+
+        using var stream = File.Create(nfoPath);
+        doc.Save(stream);
+    }
+
+    private static void WriteEpisodeNfo(string nfoPath, string sourceName, MediaItemInfo item, int seasonNumber, string episodeTitle)
+    {
+        var doc = new XDocument(
+            new XDeclaration("1.0", "utf-8", "yes"),
+            new XElement(
+                "episodedetails",
+                new XElement("title", episodeTitle),
+                new XElement("showtitle", item.SeriesTitle),
+                new XElement("season", seasonNumber),
+                item.EpisodeNumber.HasValue && item.EpisodeNumber.Value > 0 ? new XElement("episode", item.EpisodeNumber.Value) : null,
                 new XElement("plot", item.Description),
                 item.Year.HasValue ? new XElement("year", item.Year.Value) : null,
                 new XElement("studio", sourceName),
@@ -177,33 +505,58 @@ public static class LibraryExporter
         }
     }
 
-    private static Dictionary<string, string> LoadState(string statePath)
+    private static Dictionary<string, ExportedEntry> LoadState(string statePath)
     {
         if (!File.Exists(statePath))
         {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            return new Dictionary<string, ExportedEntry>(StringComparer.Ordinal);
         }
 
         try
         {
             var raw = File.ReadAllText(statePath, Encoding.UTF8);
-            return JsonSerializer.Deserialize<Dictionary<string, string>>(raw)
-                   ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            return JsonSerializer.Deserialize<Dictionary<string, ExportedEntry>>(raw)
+                   ?? new Dictionary<string, ExportedEntry>(StringComparer.Ordinal);
         }
         catch
         {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            return new Dictionary<string, ExportedEntry>(StringComparer.Ordinal);
         }
     }
 
-    public static string SanitizeName(string raw, string fallback)
+    private static HashSet<string> LoadOtherSourceKeys(string stateDir, string currentStatePath)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        if (!Directory.Exists(stateDir))
+        {
+            return keys;
+        }
+
+        var currentFull = Path.GetFullPath(currentStatePath);
+        foreach (var file in Directory.EnumerateFiles(stateDir, "*.json"))
+        {
+            if (string.Equals(Path.GetFullPath(file), currentFull, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            foreach (var k in LoadState(file).Keys)
+            {
+                keys.Add(k);
+            }
+        }
+
+        return keys;
+    }
+
+    public static string SanitizeName(string raw, string fallback, int maxLength = 100)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
             return fallback;
         }
 
-        var invalid = Path.GetInvalidFileNameChars();
+        var invalid = Path.GetInvalidFileNameChars().Concat(ExtraInvalidChars).Distinct().ToArray();
         var sb = new StringBuilder(raw.Length);
         foreach (var ch in raw.Trim())
         {
@@ -211,6 +564,11 @@ public static class LibraryExporter
         }
 
         var cleaned = sb.ToString().Trim().TrimEnd('.');
-        return string.IsNullOrWhiteSpace(cleaned) ? fallback : (cleaned.Length > 100 ? cleaned.Substring(0, 100).TrimEnd() : cleaned);
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            return fallback;
+        }
+
+        return cleaned.Length > maxLength ? cleaned.Substring(0, maxLength).TrimEnd().TrimEnd('.') : cleaned;
     }
 }

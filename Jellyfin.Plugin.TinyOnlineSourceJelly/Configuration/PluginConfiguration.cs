@@ -6,13 +6,35 @@ namespace Jellyfin.Plugin.TinyOnlineSourceJelly.Configuration;
 
 public class PluginConfiguration : BasePluginConfiguration
 {
-    public string ServerBaseUrl { get; set; } = "http://192.168.0.112:8096";
+    public string ServerBaseUrl { get; set; } = string.Empty;
 
     public string OutputDirectory { get; set; } = string.Empty;
+
+    public bool SeparateMoviesAndSeriesFolders { get; set; } = true;
 
     public bool RemoveInvalidItems { get; set; } = true;
 
     public bool TriggerLibraryScan { get; set; } = true;
+
+    public bool UseDirectStreamUrls { get; set; } = true;
+
+    public string DrtvEmail { get; set; } = string.Empty;
+
+    public string DrtvPassword { get; set; } = string.Empty;
+
+    public string DrtvAccessToken { get; set; } = string.Empty;
+
+    public string DrtvOidcAccessToken { get; set; } = string.Empty;
+
+    public string DrtvOidcIdentityToken { get; set; } = string.Empty;
+
+    public string DrtvRefreshToken { get; set; } = string.Empty;
+
+    public string DrtvTokenExpiresUtc { get; set; } = string.Empty;
+
+    public string DrtvLastLoginUtc { get; set; } = string.Empty;
+
+    public string DrtvLastLoginStatus { get; set; } = string.Empty;
 
     public List<SourceEntry> Sources { get; set; } = new List<SourceEntry>();
 }
@@ -26,6 +48,8 @@ public class SourceEntry
     public string Url { get; set; } = string.Empty;
 
     public string Provider { get; set; } = "auto";
+
+    public string ContentFilter { get; set; } = "auto";
 
     public bool Enabled { get; set; } = true;
 

@@ -2,9 +2,11 @@ using System;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.TinyOnlineSourceJelly.Adapters;
 using Jellyfin.Plugin.TinyOnlineSourceJelly.Services;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 
@@ -41,9 +43,19 @@ public class TinyOnlineSourceController : ControllerBase
         }
 
         var resolution = await adapter.ResolveStreamAsync(itemId, SyncService.Http, cancellationToken).ConfigureAwait(false);
-        if (!resolution.Success || !adapter.IsAllowedStreamHost(resolution.StreamUrl))
+        if (!resolution.Success)
         {
+            if (resolution.IsAuthError)
+            {
+                return StatusCode(StatusCodes.Status401Unauthorized, resolution.Error);
+            }
+
             return NotFound(string.IsNullOrWhiteSpace(resolution.Error) ? "Stream ikke tilgængelig." : resolution.Error);
+        }
+
+        if (!adapter.IsAllowedStreamHost(resolution.StreamUrl))
+        {
+            return NotFound("Stream-vært ikke på tilladt liste.");
         }
 
         return Redirect(resolution.StreamUrl);
@@ -68,6 +80,51 @@ public class TinyOnlineSourceController : ControllerBase
 
         var result = await SyncService.RunSyncAsync(sourceId, _libraryManager, _logger, cancellationToken).ConfigureAwait(false);
         return Ok(result);
+    }
+
+    [HttpPost("Drtv/TestLogin")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> TestDrtvLogin(CancellationToken cancellationToken)
+    {
+        var plugin = Plugin.Instance;
+        if (plugin == null)
+        {
+            return Ok(new DrtvLoginResult(false, "Plugin er ikke initialiseret."));
+        }
+
+        var drtv = SyncService.GetAdapterByKey("drtv") as DrtvAdapter;
+        if (drtv == null)
+        {
+            return Ok(new DrtvLoginResult(false, "DR TV-adapter ikke fundet."));
+        }
+
+        var res = await drtv.ForceLoginAndSaveAsync(plugin.Configuration, SyncService.Http, cancellationToken).ConfigureAwait(false);
+        if (!res.Success)
+        {
+            _logger.LogWarning("TinyOnlineSourceJelly DR TV login fejlede: {Message}", res.Message);
+        }
+
+        return Ok(res);
+    }
+
+    [HttpPost("Drtv/Logout")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> ClearDrtvTokens(CancellationToken cancellationToken)
+    {
+        var plugin = Plugin.Instance;
+        if (plugin == null)
+        {
+            return Ok(new DrtvLoginResult(false, "Plugin er ikke initialiseret."));
+        }
+
+        var drtv = SyncService.GetAdapterByKey("drtv") as DrtvAdapter;
+        if (drtv == null)
+        {
+            return Ok(new DrtvLoginResult(false, "DR TV-adapter ikke fundet."));
+        }
+
+        await drtv.ClearTokensAndSaveAsync(plugin.Configuration, cancellationToken).ConfigureAwait(false);
+        return Ok(new DrtvLoginResult(true, "Gemte DR TV-tokens er ryddet."));
     }
 
     [HttpGet("Status")]

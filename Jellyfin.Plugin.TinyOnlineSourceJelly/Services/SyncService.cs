@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,6 +32,7 @@ public static class SyncService
     {
         AllowAutoRedirect = true,
         MaxAutomaticRedirections = 5,
+        AutomaticDecompression = DecompressionMethods.All,
     })
     {
         Timeout = TimeSpan.FromSeconds(25),
@@ -86,9 +88,16 @@ public static class SyncService
                 };
             }
 
-            var serverBaseUrl = string.IsNullOrWhiteSpace(config.ServerBaseUrl)
-                ? "http://192.168.0.112:8096"
-                : config.ServerBaseUrl.TrimEnd('/');
+            if (!config.UseDirectStreamUrls && string.IsNullOrWhiteSpace(config.ServerBaseUrl))
+            {
+                return new SyncResultDto
+                {
+                    Success = false,
+                    Message = "Angiv Jellyfin-serverens URL i indstillingerne, eller slå direkte HLS-URL til.",
+                };
+            }
+
+            var serverBaseUrl = (config.ServerBaseUrl ?? string.Empty).Trim().TrimEnd('/');
 
             var targets = string.IsNullOrWhiteSpace(onlySourceId)
                 ? config.Sources.Where(s => s.Enabled).ToList()
@@ -100,6 +109,7 @@ public static class SyncService
             }
 
             var result = new SyncResultDto { Success = true };
+            var hadAbort = false;
 
             foreach (var source in targets)
             {
@@ -112,17 +122,30 @@ public static class SyncService
                 if (adapter == null)
                 {
                     source.LastError = "Ingen kompatibel lovlig adapter fundet for dette link.";
+                    hadAbort = true;
                     continue;
                 }
 
                 try
                 {
                     var scraped = await adapter.ScrapeItemsAsync(source, SharedHttp, cancellationToken).ConfigureAwait(false);
+                    if (scraped.AbortExport)
+                    {
+                        source.LastError = string.IsNullOrWhiteSpace(scraped.ErrorMessage)
+                            ? "Synkronisering afbrudt for at beskytte eksisterende bibliotek."
+                            : scraped.ErrorMessage;
+                        source.InvalidCount = scraped.InvalidDetails.Count;
+                        source.InvalidDetails = scraped.InvalidDetails.Take(50).ToList();
+                        hadAbort = true;
+                        continue;
+                    }
+
                     var exported = await LibraryExporter.SyncSourceAsync(
                         config.OutputDirectory,
                         serverBaseUrl,
                         source,
                         scraped.ValidItems,
+                        config.SeparateMoviesAndSeriesFolders,
                         config.RemoveInvalidItems,
                         SharedHttp,
                         cancellationToken).ConfigureAwait(false);
@@ -140,6 +163,7 @@ public static class SyncService
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     source.LastError = ex.Message;
+                    hadAbort = true;
                     logger?.LogError(ex, "TinyOnlineSourceJelly fejl ved synkronisering af {SourceName}", source.Name);
                 }
             }
@@ -158,7 +182,10 @@ public static class SyncService
                 }
             }
 
-            result.Message = $"Synkronisering færdig: {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet.";
+            result.Success = !hadAbort;
+            result.Message = hadAbort
+                ? $"Delvis fejl/login påkrævet (eksisterende bibliotek bevaret). {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet."
+                : $"Synkronisering færdig: {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet.";
             return result;
         }
         finally
