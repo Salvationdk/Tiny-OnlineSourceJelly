@@ -52,6 +52,10 @@ public class SyncProgressSnapshot
 
     public int CatalogFound { get; set; }
     public int CatalogProcessed { get; set; }
+    public bool HasCatalogCounts { get; set; }
+    public int CatalogFailed { get; set; }
+    public int CatalogFiltered { get; set; }
+    public int CatalogUnclassified { get; set; }
     public int CatalogValid { get; set; }
     public bool CatalogTotalKnown { get; set; }
     public bool IsExporting { get; set; }
@@ -209,6 +213,10 @@ public static partial class SyncService
                 TotalSources = CurrentProgress.TotalSources,
                 CatalogFound = CurrentProgress.CatalogFound,
                 CatalogProcessed = CurrentProgress.CatalogProcessed,
+                HasCatalogCounts = CurrentProgress.HasCatalogCounts,
+                CatalogFailed = CurrentProgress.CatalogFailed,
+                CatalogFiltered = CurrentProgress.CatalogFiltered,
+                CatalogUnclassified = CurrentProgress.CatalogUnclassified,
                 CatalogValid = CurrentProgress.CatalogValid,
                 CatalogTotalKnown = CurrentProgress.CatalogTotalKnown,
                 IsExporting = CurrentProgress.IsExporting,
@@ -474,7 +482,7 @@ public static partial class SyncService
                 if (!previousBatch)
                 {
                     source.AddedCount = source.RemovedCount = source.InvalidCount = 0;
-                    source.InvalidDetails = new List<string>();
+                    if (string.IsNullOrEmpty(source.SyncCycleKey)) source.InvalidDetails = new List<string>();
                 }
 
                 UpdateProgress(p =>
@@ -483,6 +491,8 @@ public static partial class SyncService
                     p.CurrentSourceName = source.Name;
                     p.CatalogFound = 0;
                     p.CatalogProcessed = 0;
+                    p.HasCatalogCounts = true;
+                    p.CatalogFailed = p.CatalogFiltered = p.CatalogUnclassified = 0;
                     p.CatalogValid = 0;
                     p.CatalogTotalKnown = false;
                     p.IsExporting = false;
@@ -543,11 +553,14 @@ public static partial class SyncService
                                     p.TotalItems = upd.TotalItems;
                                     p.CurrentItemTitle = upd.CurrentTitle;
                                     p.CatalogFound = upd.CatalogFound;
-                                    p.CatalogProcessed = Math.Max(p.CatalogProcessed, upd.CatalogProcessed);
+                                    p.CatalogFailed = Math.Max(p.CatalogFailed, upd.CatalogFailed);
+                                    p.CatalogFiltered = Math.Max(p.CatalogFiltered, upd.CatalogFiltered);
+                                    p.CatalogUnclassified = Math.Max(p.CatalogUnclassified, upd.CatalogUnclassified);
                                     p.CatalogValid = Math.Max(p.CatalogValid, upd.CatalogValid);
                                     p.CatalogTotalKnown = upd.CatalogTotalKnown;
+                                    p.CatalogProcessed = p.CatalogValid + p.CatalogFailed + p.CatalogFiltered + p.CatalogUnclassified;
                                     p.TotalValid = baseValid + p.CatalogValid;
-                                    p.TotalInvalid = Math.Max(p.TotalInvalid, baseInvalid + upd.InvalidCount);
+                                    p.TotalInvalid = baseInvalid + p.CatalogFailed;
                                     p.Message = upd.TotalItems > 0
                                         ? $"{source.Name}: {upd.Phase} ({upd.CurrentIndex}/{upd.TotalItems})"
                                         : $"{source.Name}: {upd.Phase}";
@@ -591,9 +604,9 @@ public static partial class SyncService
                         source.LastError = string.IsNullOrWhiteSpace(scraped.ErrorMessage)
                             ? "Synkronisering afbrudt for at beskytte eksisterende bibliotek."
                             : scraped.ErrorMessage;
-                        source.InvalidCount = scraped.InvalidDetails.Count;
+                        source.InvalidCount = scraped.CatalogFailed;
                         source.InvalidDetails = scraped.InvalidDetails.Take(50).ToList();
-                        totalInvalidOverall += scraped.InvalidDetails.Count;
+                        totalInvalidOverall += scraped.CatalogFailed;
                         UpdateProgress(p => p.TotalInvalid = totalInvalidOverall);
                         AddRecentError($"{source.Name}: {source.LastError}");
                         hadAbort = true;
@@ -603,10 +616,13 @@ public static partial class SyncService
                     UpdateProgress(p =>
                     {
                         p.CatalogFound = scraped.DiscoveredTotal;
-                        p.CatalogProcessed = Math.Min(scraped.DiscoveredTotal, scraped.ProcessedIds.Count);
-                        p.CatalogValid = scraped.ValidKeys.Count;
+                        p.CatalogProcessed = scraped.CatalogProcessed;
+                        p.CatalogValid = scraped.CatalogValid;
+                        p.CatalogFailed = scraped.CatalogFailed;
+                        p.CatalogFiltered = scraped.CatalogFiltered;
+                        p.CatalogUnclassified = scraped.CatalogUnclassified;
                         p.TotalValid = result.TotalValid + scraped.ValidKeys.Count;
-                        p.TotalInvalid = totalInvalidOverall + scraped.InvalidDetails.Count;
+                        p.TotalInvalid = totalInvalidOverall + scraped.CatalogFailed;
                         p.IsExporting = true;
                         p.ExportedItems = streamed?.ValidCount ?? 0;
                         p.ExportTotal = scraped.ValidItems.Count;
@@ -653,6 +669,12 @@ public static partial class SyncService
                         changedStreams = true;
                     }
                     // Advance the durable cursor only after export and state-file commit.
+                    if (source.SyncCycleKey != scraped.CycleKey) source.InvalidDetails.Clear();
+                    source.SyncFilteredIds = scraped.IsPartial ? scraped.FilteredIds : new();
+                    source.SyncFailedIds = scraped.IsPartial ? scraped.FailedIds : new();
+                    source.SyncCatalogWarning = scraped.IsPartial ? scraped.CatalogWarning : "";
+                    source.FilteredCount = scraped.CatalogFiltered;
+                    source.UnclassifiedCount = scraped.CatalogUnclassified;
                     source.SyncCycleKey = scraped.IsPartial ? scraped.CycleKey : string.Empty;
                     source.SyncCatalogJson = scraped.IsPartial ? scraped.CatalogJson : string.Empty;
                     source.SyncProcessedIds = scraped.IsPartial ? scraped.ProcessedIds : new List<string>();
@@ -662,7 +684,7 @@ public static partial class SyncService
                     source.ValidCount = scraped.ValidKeys.Count;
                     if (scraped.HasUncertainErrors)
                     {
-                        var detail = scraped.ErrorMessage.Length > 0 ? scraped.ErrorMessage : scraped.InvalidDetails.FirstOrDefault();
+                        var detail = scraped.CatalogWarning;
                         source.LastError = "Kataloget kunne ikke verificeres fuldstændigt. Eksisterende titler bevaret." + (string.IsNullOrWhiteSpace(detail) ? "" : " " + detail);
                         AddRecentError($"{source.Name}: {source.LastError}");
                         hadAbort = true;
@@ -673,13 +695,13 @@ public static partial class SyncService
                     }
                     source.AddedCount += exported.AddedCount;
                     source.RemovedCount += exported.RemovedCount;
-                    source.InvalidCount += scraped.InvalidDetails.Count;
+                    source.InvalidCount = scraped.CatalogFailed;
                     source.InvalidDetails = source.InvalidDetails.Concat(scraped.InvalidDetails).Take(50).ToList();
 
                     result.TotalValid += source.ValidCount;
                     result.TotalAdded += exported.AddedCount;
                     result.TotalRemoved += exported.RemovedCount;
-                    totalInvalidOverall += scraped.InvalidDetails.Count;
+                    totalInvalidOverall += scraped.CatalogFailed;
 
                     var runNextBatch = scraped.IsPartial
                         && scraped.RecommendedRetryDelay == TimeSpan.Zero && scraped.ProcessedIds.Count > 0;
@@ -709,6 +731,7 @@ public static partial class SyncService
                     if (runNextBatch)
                     {
                         // ValidCount is cumulative for this source. Count it only once.
+                        totalInvalidOverall -= scraped.CatalogFailed;
                         result.TotalValid -= source.ValidCount;
                         continuingBatch = true;
                         sIdx--;

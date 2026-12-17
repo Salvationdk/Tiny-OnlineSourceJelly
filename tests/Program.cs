@@ -145,6 +145,25 @@ try
     xml = System.Xml.Linq.XElement.Load(nfo);
     Assert(xml.Element("custom")?.Value == "keep" && xml.Elements("genre").Count()==2 && xml.Element("plot")?.Value=="Dansk & svensk","NFO preservation");
     Directory.Delete(metadataRoot,true);
+    config.ExcludedCategories.Clear();
+    var diag = new SourceEntry { Url = "https://www.dr.dk/drtv/liste/diagnostics" };
+    config.PartialSyncBatchSize = 2;
+    var first = await adapter.ScrapeItemsAsync(diag,http,default);
+    Assert(first.IsPartial && first.CatalogFailed == 2 && first.ProtectedKeys.Count == 2 &&
+        first.InvalidDetails.Any(x => x.Contains("DRM-beskyttet HLS")) &&
+        first.InvalidDetails.Any(x => x.Contains("tom videoliste")), "Stream failure classifications");
+    diag.SyncProcessedIds = first.ProcessedIds;
+    diag.SyncFailedIds = first.FailedIds;
+    diag.SyncCycleKey = first.CycleKey;
+    diag.SyncCatalogJson = first.CatalogJson;
+    diag.SyncProtectedKeys = first.ProtectedKeys;
+    var last = await new DrtvAdapter().ScrapeItemsAsync(diag,http,default);
+    Assert(!last.IsPartial && last.CatalogProcessed == 4 && last.CatalogFailed == 3 && last.CatalogValid == 1 &&
+        last.InvalidDetails.Single().Contains("DASH-format") && !last.HasUncertainErrors && last.CatalogWarning == "",
+        "Resumed counts must include previous errors and separate them from catalog errors");
+    diag.SyncFailedIds.Clear();
+    var legacy = await adapter.ScrapeItemsAsync(diag,http,default);
+    Assert(legacy.CatalogUnclassified == 2 && legacy.CatalogProcessed == 4, "Unknown old outcomes should be explicit");
     var shared = new SourceEntry {Name = "Shared"};
     await LibraryExporter.SyncSourceAsync(root, "", shared, new() {Item("1")}, true, false, true, http, default);
     await Export(new(), false);
@@ -182,6 +201,8 @@ sealed class MockDr : HttpMessageHandler
             json = """{"items":[{"id":"81","type":"movie"},{"itemId":"82","itemType":"program"}]}""";
         else if (path.EndsWith("/lists/abc") && query.Contains("page=2&"))
             json = """{"items":[{"item":{"id":"83","type":"movie"}}]}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/diagnostics&"))
+            json = """{"items":[{"id":"91","type":"movie"},{"id":"92","type":"movie"},{"id":"93","type":"movie"},{"id":"94","type":"movie"}]}""";
         else if (path.EndsWith("/page"))
         {
             CatalogCalls++;
@@ -191,7 +212,11 @@ sealed class MockDr : HttpMessageHandler
         {
             if (path.Contains("/44/")) status = HttpStatusCode.InternalServerError;
             if (path.Contains("/45/")) status = HttpStatusCode.NotFound;
-            json = """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"None"}]""";
+            json = path.Contains("/91/") ? """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"Widevine"}]"""
+                : path.Contains("/92/") ? "[]"
+                : path.Contains("/93/") ? """[{"url":"https://media.dr.dk/test.mpd","format":"dash","drm":"None"}]"""
+                : path.Contains("/94/") ? """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":false}]"""
+                : """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"None"}]""";
         }
         else
         {

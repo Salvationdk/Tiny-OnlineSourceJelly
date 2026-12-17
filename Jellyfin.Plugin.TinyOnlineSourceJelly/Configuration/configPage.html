@@ -125,6 +125,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         <div><div>Nye titler</div><strong id="tsjProgressAdded" style="font-size:1.55em;">0</strong></div>
                         <div><div>Fjernet</div><strong id="tsjProgressRemoved" style="font-size:1.55em;">0</strong></div>
                     </div>
+                    <div id="tsjBreakdown" style="font-size:13px;margin:10px 0;color:var(--gray)"></div>
                     <div id="tsjQuality"></div>
                     <details id="tsjWorkerPanel" hidden>
                         <summary id="tsjWorkerSummary">Workers</summary>
@@ -408,7 +409,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         }
                         if (Object.keys(fields).some(key => fields[key] !== editing.original[key])) {
                             Object.assign(src, fields, { SyncCycleKey:"", SyncCatalogJson:"", SyncProcessedIds:[],
-                                SyncValidKeys:[], SyncProtectedKeys:[], SyncHadUncertainErrors:false, NextPartialSyncUtc:"" });
+                                SyncValidKeys:[], SyncProtectedKeys:[], SyncHadUncertainErrors:false, SyncCatalogWarning:"", SyncFilteredIds:[], SyncFailedIds:[], NextPartialSyncUtc:"" });
                             await ApiClient.updatePluginConfiguration(pluginId, config);
                         }
                         currentConfig = config;
@@ -465,7 +466,12 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     el("tsjProgressFound").textContent = fmt(get("CatalogFound"));
                     el("tsjProgressChecked").textContent = fmt(get("CatalogProcessed"));
                     el("tsjProgressValid").textContent = fmt(get("CatalogValid"));
-                    el("tsjProgressInvalid").textContent = fmt(get("TotalInvalid"));
+                    const bySource = get("HasCatalogCounts",false);
+                    const failed = get(bySource ? "CatalogFailed" : "TotalInvalid",0);
+                    el("tsjProgressInvalid").textContent = fmt(failed);
+                    el("tsjBreakdown").textContent = bySource ? "Aktuel kilde · " + fmt(get("CatalogProcessed")) + " kontrolleret = " +
+                        fmt(get("CatalogValid")) + " gyldige + " + fmt(failed) + " fejl + " + fmt(get("CatalogFiltered")) + " frasorteret" +
+                        (get("CatalogUnclassified",0) ? " + " + fmt(get("CatalogUnclassified")) + " fra tidligere kørsel uden kendt resultat" : "") : "";
                     el("tsjProgressAdded").textContent = fmt(get("TotalAdded"));
                     el("tsjProgressRemoved").textContent = fmt(get("TotalRemoved"));
                     const found = number(get("CatalogFound"));
@@ -499,7 +505,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     el("tsjProgressNext").textContent = waiting && get("NextPartialSyncUtc") ? "Næste automatiske batch: " + get("NextPartialSyncUtc") : "";
                     const errors = get("RecentErrors", []);
                     el("tsjProgressErrors").style.display = errors.length ? "block" : "none";
-                    el("tsjProgressErrorSummary").textContent = "Konkrete fejl (" + errors.length + ")";
+                    el("tsjProgressErrorSummary").textContent = "Seneste hændelser · " + errors.length + " vist (maks. 20)";
                     const list = el("tsjProgressErrorList");
                     const errorText = JSON.stringify(errors);
                     if (list.dataset.errors !== errorText) {
@@ -599,12 +605,18 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     }
 
                     const rows = sources.map(function (src) {
-                        const details = (src.InvalidDetails || []).length > 0
-                            ? "<details style='margin-top:6px;'><summary style='cursor:pointer; opacity:0.85;'>Vis ugyldige/fjernede (" + src.InvalidDetails.length + ")</summary><ul style='margin:6px 0 0 18px; padding:0; font-size:0.9em;'>" +
-                              src.InvalidDetails.map(function (d) { return "<li>" + escapeHtml(d) + "</li>"; }).join("") +
-                              "</ul></details>"
-                            : "";
-
+                        const issues = src.InvalidDetails || [];
+                        const grouped = new Map();
+                        for (const issue of issues) {
+                            const msg = String(issue);
+                            const split = msg.lastIndexOf("): ");
+                            const reason = split >= 0 ? msg.slice(split+3) : "Andre hændelser";
+                            if (!grouped.has(reason)) grouped.set(reason, []);
+                            grouped.get(reason).push(split >= 0 ? msg.slice(0,split+1) : msg);
+                        }
+                        const details = issues.length ? "<details><summary>Første registrerede problemer · " + issues.length + " vist (maks. 50)</summary>" +
+                            Array.from(grouped, ([reason, entries]) => "<details><summary>" + escapeHtml(reason) + " (" + entries.length + ")</summary><ul>" +
+                                entries.map(x => "<li>" + escapeHtml(x) + "</li>").join("") + "</ul></details>").join("") + "</details>" : "";
                         const errorBox = src.LastError
                             ? "<div style='color:#ff8a80; margin-top:4px; font-size:0.9em;'>Fejl: " + escapeHtml(src.LastError) + "</div>"
                             : "";
@@ -628,7 +640,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                             "<details><summary>Detaljer og handlinger</summary>",
                             "<div class=\"btns\">" + (btn("sync","Synkroniser")) + (btn("toggle",toggleLabel)) + (btn("delete","Slet kilde")) + "</div>",
                             "<div>" + (escapeHtml(src.Provider)) + " · " + (filterLabel) + " · Maks. " + (src.MaxItems > 0 ? fmt(src.MaxItems) : "alle") + " · Sidst synkroniseret " + (lastSync) + (nextPartial) + "</div>",
-                            "<div>Nye " + (fmt(src.AddedCount)) + " · Ugyldige " + (fmt(src.InvalidCount)) + " · Fjernet " + (fmt(src.RemovedCount)) + "</div>",
+                            "<div>Nye " + (fmt(src.AddedCount)) + " · Ugyldige " + (fmt(src.InvalidCount)) + " · Frasorteret " + fmt(src.FilteredCount) + (src.UnclassifiedCount ? " · Uafklaret " + fmt(src.UnclassifiedCount) : "") + " · Fjernet " + (fmt(src.RemovedCount)) + "</div>",
                             "<div>Bedste variant valgt " + (fmt(src.QualityCount)) + " · 720–1079p " + (fmt(src.HdCount)) + " · Seneste " + (escapeHtml(src.LastQuality || "–")) + "</div>",
                             "<div>" + (escapeHtml(src.MetadataStatus || "")) + "</div>",
                             "<div>" + ((src.FoundCategories || []).map(x => escapeHtml(x)).join(" · ")) + "</div>",
@@ -755,6 +767,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     el("tsjProgressMessage").textContent = "";
                     el("tsjProgressNext").textContent = "";
                     el("tsjProgressBatch").textContent = "";
+                    el("tsjBreakdown").textContent = "";
                     el("tsjProgressBarWrap").style.display = "none";
                     el("tsjProgressErrors").style.display = "none";
                     for (const id of ["Found","Checked","Valid","Invalid","Added","Removed"]) el("tsjProgress" + id).textContent = "0";

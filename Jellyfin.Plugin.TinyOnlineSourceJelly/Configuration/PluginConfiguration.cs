@@ -87,6 +87,11 @@ public class SourceEntry
 
     public List<string> SyncProtectedKeys { get; set; } = new List<string>();
 
+    public List<string> SyncFilteredIds { get; set; } = new();
+    public List<string> SyncFailedIds { get; set; } = new();
+    public string SyncCatalogWarning { get; set; } = "";
+    public int FilteredCount { get; set; }
+    public int UnclassifiedCount { get; set; }
     public bool SyncHadUncertainErrors { get; set; }
 
     public List<string> FoundCategories { get; set; } = new();

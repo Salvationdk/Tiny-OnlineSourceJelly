@@ -48,7 +48,8 @@ public sealed record ScrapeProgressUpdate(
     int CatalogFound = 0,
     int CatalogProcessed = 0,
     int CatalogValid = 0,
-    bool CatalogTotalKnown = false);
+    bool CatalogTotalKnown = false,
+    int CatalogFiltered = 0, int CatalogFailed = 0, int CatalogUnclassified = 0);
 
 public class MediaItemInfo
 {
@@ -120,6 +121,14 @@ public class ScrapeResult
 
     public TimeSpan? RecommendedRetryDelay { get; set; }
 
+    public List<string> FilteredIds { get; set; } = new();
+    public List<string> FailedIds { get; set; } = new();
+    public string CatalogWarning { get; set; } = "";
+    public int CatalogValid { get; set; }
+    public int CatalogFiltered { get; set; }
+    public int CatalogFailed { get; set; }
+    public int CatalogUnclassified { get; set; }
+    public int CatalogProcessed => CatalogValid + CatalogFiltered + CatalogFailed + CatalogUnclassified;
     public int DiscoveredTotal { get; set; }
 
     public string CycleKey { get; set; } = string.Empty;
