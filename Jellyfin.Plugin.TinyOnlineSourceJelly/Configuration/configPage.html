@@ -144,7 +144,9 @@
 
                 <hr style="opacity:0.2; margin:20px 0;" />
 
-                <h3>Tilføj ny lovlig kilde</h3>
+                <h3 id="tsjEditorHeading">Tilføj ny lovlig kilde</h3>
+                <div id="tsjEditNotice" role="status"></div>
+                <div id="tsjEditWait"></div>
                 <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
                     <div class="inputContainer" style="margin:0;">
                         <label class="inputLabel inputLabelUnfocused" for="tsjNewName">Navn (valgfrit)</label>
@@ -177,6 +179,7 @@
                         <button id="tsjAddSourceBtn" is="emby-button" type="button" class="raised button-submit">
                             <span>Tilføj og synkroniser</span>
                         </button>
+                        <button id="tsjCancelEdit" type="button" is="emby-button" class="raised" style="display:none">Annuller</button>
                     </div>
                 </div>
 
@@ -240,9 +243,77 @@
                 const number = value => Math.max(0, Number(value) || 0);
                 const fmt = value => number(value).toLocaleString("da-DK");
 
+                let editing = null;
+                let savingEdit = false;
+
+                function sourceFields(src) {
+                    return { Name: src.Name || "", Url: src.Url || "", Provider: src.Provider || "auto",
+                        ContentFilter: src.ContentFilter || "auto", MaxItems: src.MaxItems || 0 };
+                }
+
+                function openEditor(src) {
+                    editing = src ? { id: src.Id, original: sourceFields(src) } : null;
+                    const fields = sourceFields(src || {});
+                    el("tsjNewName").value = fields.Name;
+                    el("tsjNewUrl").value = fields.Url;
+                    el("tsjNewProvider").value = fields.Provider;
+                    el("tsjNewContentType").value = fields.ContentFilter;
+                    el("tsjNewMax").value = fields.MaxItems;
+                    el("tsjEditorHeading").textContent = src ? "Rediger kilde · " + fields.Name : "Tilføj ny lovlig kilde";
+                    el("tsjAddSourceBtn").querySelector("span").textContent = src ? "Gem ændringer" : "Tilføj og synkroniser";
+                    el("tsjCancelEdit").style.display = src ? "" : "none";
+                    el("tsjEditNotice").textContent = src ? "Ved automatisk oprydning kan titler uden for det nye udvalg blive fjernet ved næste fulde synkronisering." : "";
+                    setSyncBusy(syncBusy);
+                    if (src) {
+                        el("tsjEditorHeading").scrollIntoView({block:"center"});
+                        el("tsjNewUrl").focus();
+                    }
+                }
+
+                async function saveEdit(fields) {
+                    if (savingEdit || syncBusy || syncStarting) return;
+                    savingEdit = true;
+                    setSyncBusy(syncBusy);
+                    const notice = el("tsjEditNotice");
+                    try {
+                        const config = await ApiClient.getPluginConfiguration(pluginId);
+                        const src = config.Sources.find(s => s.Id === editing.id);
+                        if (!src || JSON.stringify(sourceFields(src)) !== JSON.stringify(editing.original)) {
+                            notice.textContent = "Kilden er ændret eller slettet. Opdater status og åbn den igen.";
+                            return;
+                        }
+                        if (config.Sources.some(s => s.Id !== src.Id && s.Url === fields.Url && (s.ContentFilter || "auto") === fields.ContentFilter)) {
+                            notice.textContent = "Linket findes allerede med denne indholdstype.";
+                            return;
+                        }
+                        const progress = await ApiClient.ajax({type:"GET", url:ApiClient.getUrl("TinyOnlineSource/Progress"), dataType:"json"});
+                        if (syncBusy || syncStarting || prop(progress, "IsRunning", true)) {
+                            notice.textContent = "Synkronisering i gang. Prøv igen, når den er færdig.";
+                            return;
+                        }
+                        if (Object.keys(fields).some(key => fields[key] !== editing.original[key])) {
+                            Object.assign(src, fields, { SyncCycleKey:"", SyncCatalogJson:"", SyncProcessedIds:[],
+                                SyncValidKeys:[], SyncProtectedKeys:[], SyncHadUncertainErrors:false, NextPartialSyncUtc:"" });
+                            await ApiClient.updatePluginConfiguration(pluginId, config);
+                        }
+                        currentConfig = config;
+                        openEditor(null);
+                        renderSources();
+                        notice.textContent = "Kilden er gemt. Vælg Synkroniser for at opdatere biblioteket.";
+                    } catch (error) {
+                        notice.textContent = "Kunne ikke bekræfte ændringen. Opdater status og prøv igen.";
+                    } finally {
+                        savingEdit = false;
+                        setSyncBusy(syncBusy);
+                    }
+                }
+
                 function setSyncBusy(value) {
                     syncBusy = value;
-                    const disabled = value || syncStarting;
+                    const disabled = value || syncStarting || savingEdit;
+                    el("tsjEditWait").textContent = editing && (value || syncStarting) ? "Du kan gemme, når synkroniseringen er færdig." : "";
+                    page.querySelectorAll(".tsj-edit-one, #tsjCancelEdit, #tsjNewName, #tsjNewUrl, #tsjNewProvider, #tsjNewContentType, #tsjNewMax")
+                        .forEach(control => { control.disabled = savingEdit; });
                     page.querySelectorAll("#tsjSyncAllBtn, .tsj-sync-one, .tsj-toggle-one, .tsj-delete-one, #tsjAddSourceBtn, #tsjSettingsForm button[type=submit], #tsjDrtvTestLoginBtn, #tsjDrtvClearTokensBtn")
                         .forEach(button => { button.disabled = disabled; });
                 }
@@ -430,6 +501,7 @@
                                         details +
                                     "</div>" +
                                     "<div style='display:flex; flex-wrap:wrap; gap:8px;'>" +
+                                        "<button is='emby-button' type='button' class='raised tsj-edit-one' data-id='" + escapeHtml(src.Id) + "'><span>Rediger</span></button>" +
                                         "<button is='emby-button' type='button' class='raised tsj-sync-one' data-id='" + escapeHtml(src.Id) + "'><span>Synkroniser</span></button>" +
                                         "<button is='emby-button' type='button' class='raised tsj-toggle-one' data-id='" + escapeHtml(src.Id) + "'><span>" + toggleLabel + "</span></button>" +
                                         "<button is='emby-button' type='button' class='raised tsj-delete-one' data-id='" + escapeHtml(src.Id) + "' style='background:#b71c1c; color:#fff;'><span>Slet</span></button>" +
@@ -608,6 +680,7 @@
                     });
 
                     page.querySelector("#tsjAddSourceBtn").addEventListener("click", function () {
+                        el("tsjEditNotice").textContent = "";
                         let name = page.querySelector("#tsjNewName").value.trim();
                         const url = page.querySelector("#tsjNewUrl").value.trim();
                         const provider = page.querySelector("#tsjNewProvider").value;
@@ -615,11 +688,12 @@
                         const rawMax = parseInt(page.querySelector("#tsjNewMax").value, 10); const maxItems = isNaN(rawMax) ? 0 : Math.max(0, Math.min(2147483647, rawMax));
 
                         if (!url) {
-                            setStatus("Indsæt et DR TV-link eller et ID.", true);
+                            el("tsjEditNotice").textContent = "Indsæt et DR TV-link eller et ID.";
                             return;
                         }
 
                         if (!name) name = "DR TV " + (url.split(/[?#]/)[0].replace(/\/+$/, "").split("/").pop() || "Katalog").replace(/-/g," ");
+                        if (editing) return saveEdit({Name:name, Url:url, Provider:provider, ContentFilter:contentFilter, MaxItems:maxItems});
                         const existing = currentConfig.Sources.find(s => s.Url === url && (s.ContentFilter || "auto") === contentFilter);
                         if (existing) {
                             if (existing.Enabled) triggerSync(existing.Id);
@@ -655,7 +729,14 @@
                         });
                     });
 
+                    el("tsjCancelEdit").addEventListener("click", () => openEditor(null));
                     page.querySelector("#tsjSourcesList").addEventListener("click", function (e) {
+                        const editBtn = e.target.closest(".tsj-edit-one");
+                        if (editBtn) {
+                            const src = currentConfig.Sources.find(s => s.Id === editBtn.getAttribute("data-id"));
+                            if (src && !savingEdit) openEditor(src);
+                            return;
+                        }
                         const syncBtn = e.target.closest(".tsj-sync-one");
                         if (syncBtn) {
                             triggerSync(syncBtn.getAttribute("data-id"));
