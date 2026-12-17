@@ -508,7 +508,6 @@ public class DrtvAdapter : IWebKildeAdapter
             "    __typename" +
             "    ... on Node { id }" +
             "    ... on Error { code message }" +
-            "    ... on AuthenticatedAuthenticationTransaction { id href }" +
             "  }" +
             "}";
 
