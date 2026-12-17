@@ -1471,9 +1471,9 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         string contentFilter,
         Dictionary<string, SeriesMeta?> seriesCache,
         HttpClient http,
+        Action<string, int>? onDiscovery,
         CancellationToken cancellationToken,
         Action<DiscoveredItem>? onItem = null)
-    {
     {
         var items = new List<DiscoveredItem>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
