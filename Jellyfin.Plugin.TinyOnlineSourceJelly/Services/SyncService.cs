@@ -625,6 +625,7 @@ public static class SyncService
                     {
                         source.HdCount = source.FullHdCount = source.QualityCount = 0;
                         source.LastQuality = "";
+                        source.RecentQuality.Clear();
                     }
                     foreach (var item in scraped.ValidItems.Where(x => x.Height > 0))
                     {
@@ -632,6 +633,8 @@ public static class SyncService
                         if (item.Height >= 1080) source.FullHdCount++;
                         else if (item.Height >= 720) source.HdCount++;
                         source.LastQuality = $"{item.Title} · {item.Height}p · {item.Kbps} kbps";
+                        source.RecentQuality.Insert(0, source.LastQuality);
+                        if (source.RecentQuality.Count > 20) source.RecentQuality.RemoveAt(20);
                         changedStreams = true;
                     }
                     // Advance the durable cursor only after export and state-file commit.
@@ -649,7 +652,7 @@ public static class SyncService
                         AddRecentError($"{source.Name}: {source.LastError}");
                         hadAbort = true;
                     }
-                    else if (scraped.IsPartial && !config.AutoResumePartialSync)
+                    else if (scraped.IsPartial && !config.AutoResumePartialSync && scraped.RecommendedRetryDelay != TimeSpan.Zero)
                     {
                         source.LastError = "Delvis synkronisering gemt. Start synkroniseringen igen for at fortsætte.";
                     }
@@ -663,7 +666,7 @@ public static class SyncService
                     result.TotalRemoved += exported.RemovedCount;
                     totalInvalidOverall += scraped.InvalidDetails.Count;
 
-                    var runNextBatch = scraped.IsPartial && config.AutoResumePartialSync
+                    var runNextBatch = scraped.IsPartial
                         && scraped.RecommendedRetryDelay == TimeSpan.Zero && scraped.ProcessedIds.Count > 0;
                     if (scraped.IsPartial && config.AutoResumePartialSync && !runNextBatch)
                     {
@@ -730,7 +733,7 @@ public static class SyncService
             var hasPartial = partialDelay.HasValue && config.AutoResumePartialSync;
             if (hasPartial)
             {
-                var nextId = partialSourceIds.Count == 1 ? partialSourceIds[0] : "__pending__";
+                var nextId = string.IsNullOrEmpty(onlySourceId) || onlySourceId == "__pending__" || partialSourceIds.Count > 1 ? "__pending__" : partialSourceIds[0];
                 SchedulePartialSync(nextId, partialDelay!.Value, logger);
                 var scheduled = GetProgress().NextPartialSyncUtc;
                 foreach (var target in targets.Where(t => partialSourceIds.Contains(t.Id)))

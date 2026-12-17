@@ -82,6 +82,8 @@ public class SourceEntry
 
     public bool SyncHadUncertainErrors { get; set; }
 
+    public List<string> FoundCategories { get; set; } = new();
+    public List<string> RecentQuality { get; set; } = new();
     public int HdCount { get; set; }
     public int FullHdCount { get; set; }
     public int QualityCount { get; set; }

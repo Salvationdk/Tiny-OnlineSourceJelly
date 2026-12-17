@@ -98,7 +98,9 @@ try
     var unlimited = await adapter.ScrapeItemsAsync(new SourceEntry { Url = source.Url }, http, default);
     Assert(!unlimited.IsPartial && unlimited.ValidItems.Count == 43, "Zero batch did not process full list");
     config.ExcludedCategories.Add("nyhederogdebat");
-    var filtered = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, default);
+    var filterSource = new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" };
+    var filtered = await adapter.ScrapeItemsAsync(filterSource, http, default);
+    Assert(filterSource.FoundCategories.Contains("f") && filterSource.FoundCategories.Contains("debat"), "Missing categories on source");
     Assert(filtered.ValidItems.Count == 2 && filtered.ValidItems.All(x => x.ItemId != "81"), "Excluded DR title");
     Assert(DrtvAdapter.Categories("/drtv/kategorier/film /kategorier/debat").Count() == 2, "Category discovery");
     var best = BestHls.Parse(new Uri("https://media.dr.dk/a/master.m3u8"), """
@@ -147,7 +149,7 @@ sealed class MockDr : HttpMessageHandler
         if (path.EndsWith("/page") && query.Contains("path=/kategorier/nyhederogdebat&"))
             json = """{"items":[{"id":"81","type":"movie"}]}""";
         else if (path.EndsWith("/page") && query.Contains("path=/kategorier/f&"))
-            json = """{"sections":[{"entries":[{"list":{"id":"abc","items":[{"item":{"id":81,"type":"movie"}}],"paging":{"page":1,"totalPages":2}}},{"link":{"path":"/drtv/liste/film"}}]}]}""";
+            json = """{"navigation":{"path":"/drtv/kategorier/debat"},"sections":[{"entries":[{"list":{"id":"abc","items":[{"item":{"id":81,"type":"movie"}}],"paging":{"page":1,"totalPages":2}}},{"link":{"path":"/drtv/liste/film"}}]}]}""";
         else if (path.EndsWith("/page") && query.Contains("path=/liste/film&"))
             json = """{"items":[{"id":"81","type":"movie"},{"itemId":"82","itemType":"program"}]}""";
         else if (path.EndsWith("/lists/abc") && query.Contains("page=2&"))

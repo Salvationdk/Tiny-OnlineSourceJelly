@@ -183,7 +183,6 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var cfg = Plugin.Instance?.Configuration;
         var targetLimit = source.MaxItems < 0 ? 0 : source.MaxItems;
         var batchSize = Math.Clamp(cfg?.PartialSyncBatchSize ?? DefaultBatchSize, 0, MaxBatchSize);
-        var autoResume = cfg?.AutoResumePartialSync ?? true;
         var defaultDelay = TimeSpan.FromMinutes(Math.Clamp(cfg?.PartialSyncDelayMinutes > 0 ? cfg.PartialSyncDelayMinutes : 5, 1, 120));
 
         var contentFilter = NormalizeContentFilter(source.ContentFilter);
@@ -206,7 +205,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var pending = System.Threading.Channels.Channel.CreateUnbounded<DiscoveredItem>();
         var found = 0;
         var queued = 0;
-        var budget = autoResume && batchSize > 0 ? batchSize : int.MaxValue;
+        var budget = batchSize > 0 ? batchSize : int.MaxValue;
         var alreadyProcessed = new HashSet<string>(processed, StringComparer.OrdinalIgnoreCase);
         var processedInRound = 0;
         var catalogKnown = false;
@@ -444,6 +443,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
             else
             {
+                var categories = Categories(source.Url).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 discoveryOutcome = await DiscoverItemsAsync(
                     source.Url.Trim(),
                     targetLimit > 0 ? targetLimit : int.MaxValue,
@@ -451,7 +451,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     seriesCache,
                     http,
                     (phase, count) => Publish(new ScrapeProgressUpdate(phase, 0, 0, string.Empty, 0, 0, CatalogFound: count)),
-                    cancellationToken, Enqueue).ConfigureAwait(false);
+                    cancellationToken, Enqueue, categories).ConfigureAwait(false);
+                if (!discoveryOutcome.RateLimited && string.IsNullOrEmpty(discoveryOutcome.Error))
+                    source.FoundCategories = categories.OrderBy(x => x).ToList();
+                else source.FoundCategories = source.FoundCategories.Union(categories).OrderBy(x => x).ToList();
             }
 
         }
@@ -1493,7 +1496,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         HttpClient http,
         Action<string, int>? onDiscovery,
         CancellationToken cancellationToken,
-        Action<DiscoveredItem>? onItem = null)
+        Action<DiscoveredItem>? onItem = null, HashSet<string>? categories = null)
     {
         var items = new List<DiscoveredItem>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1621,6 +1624,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
         }
 
+        categories?.UnionWith(Categories(pageJson));
         using (var doc = JsonDocument.Parse(pageJson))
         {
             var root = doc.RootElement;
@@ -1635,6 +1639,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             try
             {
                 var html = await SendGetStringAsync("https://www.dr.dk/drtv" + pagePath, http, cancellationToken).ConfigureAwait(false);
+                categories?.UnionWith(Categories(html));
                 foreach (Match match in Regex.Matches(html, """(?i)href\s*=\s*["'](?:https://www\.dr\.dk)?/drtv(/(?:liste|serie|saeson|se|program)/[^"'?#\s<>]+)""", RegexOptions.None, TimeSpan.FromSeconds(2)))
                 {
                     var path = WebUtility.HtmlDecode(match.Groups[1].Value).TrimEnd('/');
@@ -1653,6 +1658,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             {
                 var childUrl = pageUrl.Replace("path=" + Uri.EscapeDataString(pagePath) + "&", "path=" + Uri.EscapeDataString(next) + "&");
                 using var child = JsonDocument.Parse(await SendGetStringAsync(childUrl, http, cancellationToken).ConfigureAwait(false));
+                categories?.UnionWith(Categories(child.RootElement.GetRawText()));
                 Walk(child.RootElement, containerQueue, "root", next.StartsWith("/liste/"));
             }
             catch (SourceRateLimitException ex) { RecordRateLimit(ex); }
@@ -1703,6 +1709,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     var extraContainers = new List<ContainerRef>();
                     using var doc = JsonDocument.Parse(await SendGetStringAsync(listUrl, http, cancellationToken).ConfigureAwait(false));
                     var before = items.Count + visitedContainers.Count;
+                    categories?.UnionWith(Categories(doc.RootElement.GetRawText()));
                     Walk(doc.RootElement, extraContainers, "root", false);
                     if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("paging", out var paging)
                         && paging.ValueKind == JsonValueKind.Object)

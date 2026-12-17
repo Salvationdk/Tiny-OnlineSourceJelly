@@ -20,9 +20,9 @@
                     <div id="tsjStatus" style="display:none; padding:10px 14px; border-radius:6px; margin-bottom:16px; background:rgba(255,255,255,0.08);"></div>
 
                     <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="tsjServerUrl">Jellyfin-serverens URL (bruges i .strm-filer ved 302-redirect)</label>
+                        <label class="inputLabel inputLabelUnfocused" for="tsjServerUrl">Jellyfin-serverens URL (bruges til bedste HLS og 302-redirect)</label>
                         <input id="tsjServerUrl" type="text" is="emby-input" placeholder="http://din-jellyfin-server:8096" />
-                        <div class="fieldDescription">Brug IP eller domæne som TV og telefoner kan nå – undgå localhost/127.0.0.1. Kræves kun hvis direkte HLS-URL er slået fra.</div>
+                        <div class="fieldDescription">Brug IP eller domæne som TV og telefoner kan nå – undgå localhost/127.0.0.1. Kræves til bedste HLS-kvalitet eller ved viderestilling.</div>
                     </div>
 
                     <div class="inputContainer">
@@ -58,7 +58,7 @@
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label class="emby-checkbox-label">
                             <input id="tsjAutoPartialSync" type="checkbox" is="emby-checkbox" />
-                            <span>Kør automatisk partial sync ved kildebegrænsninger eller store lister</span>
+                            <span>Prøv automatisk igen ved midlertidige kildebegrænsninger</span>
                         </label>
                         <div class="fieldDescription checkboxFieldDescription">Normale batches fortsætter straks. Ventetiden nedenfor gælder kun ved midlertidige fejl.</div>
                     </div>
@@ -513,6 +513,8 @@
                                             "Fjernet: <strong>" + (src.RemovedCount || 0) + "</strong> | " +
                                             "Sidst synkroniseret: " + lastSync + nextPartial +
                                         "<br>Bedste variant valgt: " + fmt(src.QualityCount) + " · 1080p eller højere: " + fmt(src.FullHdCount) + " · 720–1079p: " + fmt(src.HdCount) + " · Seneste: " + escapeHtml(src.LastQuality || "–") +
+                                        ((src.RecentQuality || []).length ? "<details><summary>Seneste valgte streams</summary>" + src.RecentQuality.map(x => escapeHtml(x)).join("<br>") + "</details>" : "") +
+                                        ((src.FoundCategories || []).length ? "<div>Kategorilinks fundet i kilden · " + escapeHtml(src.FoundCategories.join(", ")) + "</div>" : "") +
                                         "</div>" +
                                         errorBox +
                                         details +
@@ -554,7 +556,8 @@
                 const excluded = () => Array.from(el("tsjCats").querySelectorAll("input:checked"), x => x.value);
                 function renderCategories(items, selected) {
                     const paths = currentConfig.Sources.map(x => (x.Url || "").match(/\/kategorier\/([^/?#]+)/i)).filter(Boolean).map(m => m[1].toLowerCase());
-                    const cats = [...new Set(["nyhederogdebat", ...items, ...paths, ...selected])].sort();
+                    const found = currentConfig.Sources.flatMap(x => x.FoundCategories || []);
+                    const cats = [...new Set(["nyhederogdebat", ...items, ...paths, ...found, ...selected])].sort();
                     el("tsjCats").innerHTML = "";
                     cats.forEach(name => {
                         const label = document.createElement("label");
@@ -577,6 +580,7 @@
                         currentConfig.Sources = currentConfig.Sources || [];
                         showNextScan();
                         if (statusOnly) {
+                            renderCategories(Array.from(el("tsjCats").querySelectorAll("input"), x => x.value), excluded());
                             if (el("tsjDrtvAccessToken").value === previousToken) el("tsjDrtvAccessToken").value = currentConfig.DrtvAccessToken || "";
                             updateLoginSummary();
                             renderSources();
