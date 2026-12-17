@@ -1,0 +1,90 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Jellyfin.Plugin.TinyOnlineSourceJelly;
+using Jellyfin.Plugin.TinyOnlineSourceJelly.Adapters;
+using Jellyfin.Plugin.TinyOnlineSourceJelly.Configuration;
+using Jellyfin.Plugin.TinyOnlineSourceJelly.Services;
+
+static void Assert(bool condition, string message)
+{
+    if (!condition) throw new Exception(message);
+}
+var root = Path.Combine(Path.GetTempPath(), "tiny-tests-" + Guid.NewGuid());
+Directory.CreateDirectory(root);
+try
+{
+    var config = Plugin.Instance.Configuration;
+    config.PartialSyncBatchSize = 20;
+    config.OutputDirectory = root;
+    var source = new SourceEntry { Name = "DR", Url = "https://www.dr.dk/drtv" };
+    var fake = new MockDr();
+    using var http = new HttpClient(fake);
+    var adapter = new DrtvAdapter();
+    MediaItemInfo Item(string id) => new()
+    {
+        Provider = "drtv", ItemId = id, Title = "Film " + id,
+        DirectStreamUrl = "https://media.dr.dk/test.m3u8", UseRedirectEndpoint = false,
+    };
+    Task<ExportSummary> Export(List<MediaItemInfo> list, bool partial, IEnumerable<string>? keys = null, IEnumerable<string>? protection = null) =>
+        LibraryExporter.SyncSourceAsync(root, "", source, list, true, true, partial, http, default, keys, protection);
+
+    await Export(new() { Item("999"), Item("44"), Item("45") }, false);
+    var stale = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[999]"));
+    File.WriteAllText(Path.Combine(Path.GetDirectoryName(stale)!, "manual.mp4"), "keep");
+    var uncertain = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[44]"));
+    var expired = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[45]"));
+    var all = new HashSet<string>();
+    for (int round = 0; round < 3; round++)
+    {
+        // A new adapter on each pass proves the checkpoint does not live in adapter memory.
+        var batch = await new DrtvAdapter().ScrapeItemsAsync(source, http, default);
+        Assert(batch.IsPartial == (round < 2), "Unexpected partial state");
+        foreach (var item in batch.ValidItems) Assert(all.Add(item.ItemId), "Repeated item " + item.ItemId);
+        await Export(batch.ValidItems, batch.IsPartial || batch.HasUncertainErrors, batch.ValidKeys, batch.ProtectedKeys);
+        if (round < 2) Assert(File.Exists(stale), "Partial sync deleted old title");
+        source.SyncCycleKey = batch.CycleKey;
+        source.SyncCatalogJson = batch.CatalogJson;
+        source.SyncProcessedIds = batch.ProcessedIds;
+        source.SyncValidKeys = batch.ValidKeys;
+        source.SyncProtectedKeys = batch.ProtectedKeys;
+        source.SyncHadUncertainErrors = batch.HasUncertainErrors;
+    }
+    Assert(all.Count == 43, "Expected 43 playable titles");
+    Assert(fake.CatalogCalls == 1, "Catalog should be reused between batches");
+    Assert(!File.Exists(stale), "Removed title not cleaned up");
+    Assert(File.Exists(Path.Combine(Path.GetDirectoryName(stale)!, "manual.mp4")), "User media was deleted");
+    Assert(File.Exists(uncertain), "Temporary error should preserve old title");
+    Assert(!File.Exists(expired), "Confirmed unavailable title should be removed");
+    Assert(Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Length == 44, "Wrong final export count");
+    Console.WriteLine("PASS: checkpoint, three batches, confirmed expiry, transient protection, user-file safety");
+}
+finally { Directory.Delete(root, true); }
+
+sealed class MockDr : HttpMessageHandler
+{
+    public int CatalogCalls { get; private set; }
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        string json;
+        var status = HttpStatusCode.OK;
+        if (path.EndsWith("/page"))
+        {
+            CatalogCalls++;
+            json = JsonSerializer.Serialize(new { list = new { id = "test", items = Enumerable.Range(1,45).Select(i => new { id = i.ToString(), type = "movie" }) } });
+        }
+        else if (path.EndsWith("/videos"))
+        {
+            if (path.Contains("/44/")) status = HttpStatusCode.InternalServerError;
+            if (path.Contains("/45/")) status = HttpStatusCode.NotFound;
+            json = """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"None"}]""";
+        }
+        else
+        {
+            var id = path.Split('/').Last();
+            json = JsonSerializer.Serialize(new { id, type = "movie", title = "Film " + id });
+        }
+        return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+    }
+}

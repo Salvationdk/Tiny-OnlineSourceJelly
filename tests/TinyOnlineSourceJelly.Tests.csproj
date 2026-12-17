@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/DrtvAdapter.cs" Link="DrtvAdapter.cs" />
+    <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/IWebKildeAdapter.cs" Link="IWebKildeAdapter.cs" />
+    <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Configuration/PluginConfiguration.cs" Link="PluginConfiguration.cs" />
+    <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Services/LibraryExporter.cs" Link="LibraryExporter.cs" />
+  </ItemGroup>
+</Project>

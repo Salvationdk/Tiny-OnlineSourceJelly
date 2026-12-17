@@ -38,8 +38,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
     private const int DefaultBatchSize = 120;
     private const int MaxBatchSize = 500;
-    private const int MaxContainerCallsPerRun = 150;
-    private const int MaxListCallsPerRun = 80;
+    private const int MaxContainerCallsPerRun = int.MaxValue;
+    private const int MaxListCallsPerRun = int.MaxValue;
 
     private static readonly string[] AllowedHosts = new[]
     {
@@ -194,44 +194,91 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
         onProgress?.Invoke(new ScrapeProgressUpdate("Henter liste og programmer...", 0, 0, string.Empty, 0, 0));
 
-        var discoveryCap = targetLimit > 0 ? Math.Min(targetLimit, 5000) : 5000;
-        var discoveryOutcome = await DiscoverItemsAsync(
-            source.Url.Trim(),
-            discoveryCap,
-            contentFilter,
-            seriesCache,
-            http,
-            cancellationToken).ConfigureAwait(false);
+        result.CycleKey = JsonSerializer.Serialize(new
+        {
+            source.Url, source.ContentFilter, source.MaxItems, source.Provider, source.Name,
+            OutputDirectory = cfg?.OutputDirectory, ServerBaseUrl = cfg?.ServerBaseUrl,
+            UseDirectStreamUrls = cfg?.UseDirectStreamUrls, SeparateMoviesAndSeriesFolders = cfg?.SeparateMoviesAndSeriesFolders,
+        });
+        var resume = string.Equals(source.SyncCycleKey, result.CycleKey, StringComparison.Ordinal);
+        var processed = new HashSet<string>(resume ? source.SyncProcessedIds : new List<string>(), StringComparer.OrdinalIgnoreCase);
+        var validKeys = new HashSet<string>(resume ? source.SyncValidKeys : new List<string>(), StringComparer.Ordinal);
+        var protectedKeys = new HashSet<string>(resume ? source.SyncProtectedKeys : new List<string>(), StringComparer.Ordinal);
+        result.HasUncertainErrors = resume && source.SyncHadUncertainErrors;
+        DiscoveryOutcome discoveryOutcome;
+        if (resume && !string.IsNullOrWhiteSpace(source.SyncCatalogJson))
+        {
+            var snapshot = JsonSerializer.Deserialize<List<DiscoveredItem>>(source.SyncCatalogJson)
+                ?? throw new InvalidOperationException("Ugyldigt katalog-checkpoint");
+            discoveryOutcome = new DiscoveryOutcome(snapshot, false, null, null);
+        }
+        else
+        {
+            discoveryOutcome = await DiscoverItemsAsync(
+                source.Url.Trim(),
+                targetLimit > 0 ? targetLimit : int.MaxValue,
+                contentFilter,
+                seriesCache,
+                http,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // Never prune against a changing or incomplete discovery result.
+        if (!discoveryOutcome.RateLimited && string.IsNullOrEmpty(discoveryOutcome.Error))
+        {
+            result.CatalogJson = JsonSerializer.Serialize(discoveryOutcome.Items);
+        }
+
+        if (!string.IsNullOrEmpty(discoveryOutcome.Error) && !discoveryOutcome.RateLimited)
+        {
+            result.HasUncertainErrors = true;
+            result.InvalidDetails.Add(discoveryOutcome.Error);
+        }
+        void SaveCheckpoint()
+        {
+            result.ProcessedIds = processed.ToList();
+            result.ValidKeys = validKeys.ToList();
+            result.ProtectedKeys = protectedKeys.ToList();
+        }
 
         var discovered = discoveryOutcome.Items;
+        if (!discoveryOutcome.RateLimited && string.IsNullOrEmpty(discoveryOutcome.Error))
+        {
+            var discoveredKeys = discovered.Select(x => $"{ProviderKey}:{x.Id}").ToHashSet(StringComparer.Ordinal);
+            validKeys.IntersectWith(discoveredKeys);
+            protectedKeys.IntersectWith(discoveredKeys);
+        }
         result.DiscoveredTotal = discovered.Count;
 
         if (discovered.Count == 0)
         {
             if (discoveryOutcome.RateLimited)
             {
-                result.IsPartial = autoResume;
+                result.IsPartial = true;
                 result.RecommendedRetryDelay = discoveryOutcome.RetryAfter ?? defaultDelay;
                 result.ErrorMessage = discoveryOutcome.Error ?? "Kilden begrænsede katalogopslag; partial sync planlagt.";
                 result.InvalidDetails.Add(result.ErrorMessage);
                 onProgress?.Invoke(new ScrapeProgressUpdate("Kilde begrænset (partial sync)", 0, 0, string.Empty, 0, 1, result.ErrorMessage));
+                SaveCheckpoint();
                 return result;
             }
 
             var emptyMsg = $"Fandt ingen matchende DR TV-titler ({contentFilter}) ud fra: {source.Url}";
+            result.HasUncertainErrors = true;
             result.InvalidDetails.Add(emptyMsg);
             onProgress?.Invoke(new ScrapeProgressUpdate("Ingen titler fundet", 0, 0, string.Empty, 0, 1, emptyMsg));
             return result;
         }
 
         var useDirect = cfg?.UseDirectStreamUrls ?? true;
-        var effectiveTotal = targetLimit > 0 ? Math.Min(discovered.Count, targetLimit) : discovered.Count;
+        var queue = discovered.Where(x => !processed.Contains(x.Id)).ToList();
+        var effectiveTotal = queue.Count;
         var roundBudget = autoResume ? Math.Min(effectiveTotal, batchSize) : effectiveTotal;
         var processedInRound = 0;
 
-        foreach (var entry in discovered)
+        foreach (var entry in queue)
         {
-            if (targetLimit > 0 && result.ValidItems.Count >= targetLimit)
+            if (targetLimit > 0 && validKeys.Count >= targetLimit)
             {
                 break;
             }
@@ -242,6 +289,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 result.RecommendedRetryDelay = defaultDelay;
                 result.ErrorMessage = $"Batch-grænse ({roundBudget} titler pr. runde) nået; partial sync fortsætter automatisk ({result.ValidItems.Count}/{effectiveTotal} i denne runde).";
                 onProgress?.Invoke(new ScrapeProgressUpdate("Partial sync klar til næste runde", processedInRound, roundBudget, string.Empty, result.ValidItems.Count, result.InvalidDetails.Count));
+                SaveCheckpoint();
                 return result;
             }
 
@@ -261,6 +309,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 var item = await FetchItemMetadataAsync(entry, seriesCache, seasonCache, http, cancellationToken).ConfigureAwait(false);
                 if (item == null)
                 {
+                    protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                    processed.Add(entry.Id);
                     var err = $"{entry.Id}: mangler metadata";
                     result.InvalidDetails.Add(err);
                     onProgress?.Invoke(new ScrapeProgressUpdate("Sprang over manglende metadata", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
@@ -269,6 +319,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
                 if (!MatchesContentFilter(item.Kind, contentFilter))
                 {
+                    processed.Add(entry.Id);
                     continue;
                 }
 
@@ -293,6 +344,11 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                         return result;
                     }
 
+                    processed.Add(entry.Id);
+                    if (!stream.IsConfirmedUnavailable)
+                    {
+                        protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                    }
                     var err = $"{displayTitle} ({entry.Id}): {stream.Error}";
                     result.InvalidDetails.Add(err);
                     onProgress?.Invoke(new ScrapeProgressUpdate($"Fejl: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
@@ -301,6 +357,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
                 if (!IsAllowedStreamHost(stream.StreamUrl))
                 {
+                    protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                    processed.Add(entry.Id);
                     var err = $"{displayTitle} ({entry.Id}): Stream-vært ikke på tilladt liste";
                     result.InvalidDetails.Add(err);
                     onProgress?.Invoke(new ScrapeProgressUpdate($"Afvist vært: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
@@ -313,6 +371,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 item.UseRedirectEndpoint = !useDirect;
 
                 result.ValidItems.Add(item);
+                processed.Add(entry.Id);
+                validKeys.Add($"{item.Provider}:{item.ItemId}");
                 onProgress?.Invoke(new ScrapeProgressUpdate(
                     $"Klar: {displayTitle}",
                     processedInRound,
@@ -324,34 +384,36 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             catch (SourceRateLimitException rlEx)
             {
                 var delay = rlEx.RetryAfter ?? defaultDelay;
-                if (autoResume)
-                {
-                    result.IsPartial = true;
-                    result.RecommendedRetryDelay = delay;
-                    result.ErrorMessage = $"{rlEx.Message} – partial sync kører igen om {Math.Max(1, (int)Math.Ceiling(delay.TotalMinutes))} min.";
-                    onProgress?.Invoke(new ScrapeProgressUpdate("Kilde begrænset – venter på partial sync", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, rlEx.Message));
-                    return result;
-                }
-
-                var err = $"{entry.Id}: {rlEx.Message}";
-                result.InvalidDetails.Add(err);
-                onProgress?.Invoke(new ScrapeProgressUpdate("Kilde begrænset", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
+                result.IsPartial = true;
+                result.RecommendedRetryDelay = delay;
+                result.ErrorMessage = $"{rlEx.Message} – delvis synkronisering gemt.";
+                onProgress?.Invoke(new ScrapeProgressUpdate("Kilde begrænset – venter på partial sync", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, rlEx.Message));
+                SaveCheckpoint();
+                return result;
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            {
+                processed.Add(entry.Id);
+                result.InvalidDetails.Add($"{entry.Id}: {ex.Message}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                processed.Add(entry.Id);
+                protectedKeys.Add($"{ProviderKey}:{entry.Id}");
                 var err = $"{entry.Id}: {ex.Message}";
                 result.InvalidDetails.Add(err);
                 onProgress?.Invoke(new ScrapeProgressUpdate("Fejl ved opslag", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
             }
         }
 
-        if (discoveryOutcome.RateLimited && autoResume)
+        if (discoveryOutcome.RateLimited)
         {
             result.IsPartial = true;
             result.RecommendedRetryDelay = discoveryOutcome.RetryAfter ?? defaultDelay;
             result.ErrorMessage = discoveryOutcome.Error ?? "Kataloget blev delvist hentet pga. kildebegrænsning; partial sync planlagt.";
         }
 
+        SaveCheckpoint();
         return result;
     }
 
@@ -379,6 +441,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             {
                 return anonAttempt;
             }
+
+            if (!anonAttempt.IsAuthError) return anonAttempt;
 
             return StreamResolution.AuthFail(
                 "Mangler DR TV-login i plugin-indstillingerne. Indtast din DR e-mail og kodeord og tryk Gem og test DR-login.");
@@ -1192,6 +1256,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var routePrefix = isAccountEndpoint ? "account/items" : "items";
         var subSuffix = isAccountEndpoint ? "&sub=Registered" : string.Empty;
 
+        var notFoundCount = 0;
         foreach (var resolution in VideoResolutions)
         {
             var url = $"{PlatformApi}/{routePrefix}/{Uri.EscapeDataString(itemId)}/videos?{VideoParams}&resolution={resolution}{subSuffix}";
@@ -1220,9 +1285,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     ParseRetryAfter(resp));
             }
 
-            if (resp.StatusCode == HttpStatusCode.NotFound)
+            if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
             {
-                return StreamResolution.Fail("Programmet er ikke tilgængeligt til afspilning (HTTP 404)");
+                notFoundCount++;
+                continue;
             }
 
             if (!resp.IsSuccessStatusCode)
@@ -1244,6 +1310,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
         }
 
+        if (notFoundCount == VideoResolutions.Length)
+            return StreamResolution.Unavailable("Programmet er ikke tilgængeligt til afspilning (HTTP 404)");
         return StreamResolution.Fail("Ingen DRM-fri HLS-stream fundet for programmet");
     }
 
@@ -1288,7 +1356,9 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             return StreamResolution.Fail("Ingen DRM-fri HLS-stream fundet");
         }
 
-        var best = candidates.OrderBy(c => c.Priority).First();
+        var allowed = candidates.Where(c => IsAllowedStreamHost(c.Url)).OrderBy(c => c.Priority).ToList();
+        if (allowed.Count == 0) return StreamResolution.Fail("Stream-vært ikke på tilladt liste");
+        var best = allowed[0];
         if (!IsAllowedStreamHost(best.Url))
         {
             return StreamResolution.Fail("Stream-vært ikke på tilladt liste");
@@ -1491,8 +1561,9 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     RecordRateLimit(rlEx);
                     break;
                 }
-                catch
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    rateLimitError = $"Katalogside {page} kunne ikke læses: {ex.Message}";
                     break;
                 }
             }
@@ -1603,10 +1674,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
         }
 
-        var maxTargetPage = Math.Min(totalPages, page + 40);
+        var maxTargetPage = totalPages;
         if (!hadItems)
         {
-            pendingLists.Add(new PendingList(listId, 1, Math.Min(totalPages, 40)));
+            pendingLists.Add(new PendingList(listId, 1, totalPages));
         }
         else if (page < totalPages)
         {
@@ -1716,7 +1787,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         }
         catch
         {
-            // Ignorér enkelte serier/sæsoner som ikke kan udfoldes
+            throw; // Incomplete discovery must not be used for deletion.
         }
     }
 
@@ -1832,6 +1903,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
         }
 
+        if (isEpisode) return null; // Do not export incomplete episodes as movies.
+
         return new MediaItemInfo
         {
             Kind = MediaItemKind.Movie,
@@ -1874,7 +1947,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         {
             throw;
         }
-        catch
+        catch when (!cancellationToken.IsCancellationRequested)
         {
             seriesCache[showId] = null;
             return null;
@@ -1906,7 +1979,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         {
             throw;
         }
-        catch
+        catch when (!cancellationToken.IsCancellationRequested)
         {
             seasonCache[seasonId] = null;
             return null;
@@ -2032,7 +2105,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         if (!resp.IsSuccessStatusCode)
         {
             var shortBody = body.Length > 220 ? body.Substring(0, 220) : body;
-            throw new HttpRequestException($"DR API HTTP {(int)resp.StatusCode} ({resp.ReasonPhrase}): {shortBody}");
+            throw new HttpRequestException($"DR API HTTP {(int)resp.StatusCode} ({resp.ReasonPhrase}): {shortBody}", null, resp.StatusCode);
         }
 
         return body;
@@ -2229,11 +2302,11 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         return bestUrl;
     }
 
-    private sealed record SeriesMeta(string Id, string Title, string Description, int? Year, string CoverUrl, string BackdropUrl);
+    public sealed record SeriesMeta(string Id, string Title, string Description, int? Year, string CoverUrl, string BackdropUrl);
 
     private sealed record ContainerRef(string Id, SeriesMeta? ParentSeries, int? SeasonNumber);
 
-    private sealed record DiscoveredItem(string Id, MediaItemKind Kind, SeriesMeta? ParentSeries, int? SeasonNumber, int? EpisodeNumber);
+    public sealed record DiscoveredItem(string Id, MediaItemKind Kind, SeriesMeta? ParentSeries, int? SeasonNumber, int? EpisodeNumber);
 
     private sealed record PendingList(string ListId, int NextPage, int TotalPages);
 

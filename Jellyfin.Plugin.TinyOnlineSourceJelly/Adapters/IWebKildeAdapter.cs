@@ -110,6 +110,18 @@ public class ScrapeResult
 
     public int DiscoveredTotal { get; set; }
 
+    public string CycleKey { get; set; } = string.Empty;
+
+    public string CatalogJson { get; set; } = string.Empty;
+
+    public List<string> ProcessedIds { get; set; } = new List<string>();
+
+    public List<string> ValidKeys { get; set; } = new List<string>();
+
+    public List<string> ProtectedKeys { get; set; } = new List<string>();
+
+    public bool HasUncertainErrors { get; set; }
+
     public string ErrorMessage { get; set; } = string.Empty;
 
     public List<MediaItemInfo> ValidItems { get; set; } = new List<MediaItemInfo>();
@@ -123,6 +135,8 @@ public class StreamResolution
 
     public bool IsAuthError { get; set; }
 
+    public bool IsConfirmedUnavailable { get; set; }
+
     public string StreamUrl { get; set; } = string.Empty;
 
     public string SubtitleUrl { get; set; } = string.Empty;
@@ -134,6 +148,9 @@ public class StreamResolution
 
     public static StreamResolution Fail(string error) =>
         new StreamResolution { Success = false, Error = error };
+
+    public static StreamResolution Unavailable(string error) =>
+        new StreamResolution { Success = false, IsConfirmedUnavailable = true, Error = error };
 
     public static StreamResolution AuthFail(string error) =>
         new StreamResolution { Success = false, IsAuthError = true, Error = error };

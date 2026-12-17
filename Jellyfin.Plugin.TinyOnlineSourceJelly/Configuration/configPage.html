@@ -63,6 +63,14 @@
                         <div class="fieldDescription checkboxFieldDescription">Fjerner kun mapper og filer som plugin'et selv har oprettet og registreret. Springes automatisk over ved login-/tokenfejl.</div>
                     </div>
 
+                    <div class="inputContainer">
+                        <label class="inputLabel" for="tsjPartialDelayMin">Ventetid mellem batches (minutter)</label>
+                        <input id="tsjPartialDelayMin" type="number" is="emby-input" min="1" max="120" value="5" />
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel" for="tsjPartialBatchSize">Titler pr. batch</label>
+                        <input id="tsjPartialBatchSize" type="number" is="emby-input" min="20" max="500" value="120" />
+                    </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label class="emby-checkbox-label">
                             <input id="tsjTriggerScan" type="checkbox" is="emby-checkbox" />
@@ -159,7 +167,7 @@
                     </div>
                     <div class="inputContainer" style="margin:0;">
                         <label class="inputLabel inputLabelUnfocused" for="tsjNewMax">Maks. titler</label>
-                        <input id="tsjNewMax" type="number" is="emby-input" min="0" max="5000" value="0" />
+                        <input id="tsjNewMax" type="number" is="emby-input" min="0" value="0" />
                     </div>
                     <div>
                         <button id="tsjAddSourceBtn" is="emby-button" type="button" class="raised button-submit">
@@ -253,7 +261,7 @@
                                 "<div style='display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; align-items:center;'>" +
                                     "<div>" +
                                         "<strong>" + escapeHtml(src.Name) + "</strong> " +
-                                        "<span style='opacity:0.75; font-size:0.88em;'>[" + escapeHtml(src.Provider) + " | " + filterLabel + " | " + stateLabel + " | maks. " + (src.MaxItems || 30) + "]</span>" +
+                                        "<span style='opacity:0.75; font-size:0.88em;'>[" + escapeHtml(src.Provider) + " | " + filterLabel + " | " + stateLabel + " | maks. " + (src.MaxItems > 0 ? src.MaxItems : "Alle") + "]</span>" +
                                         "<div style='opacity:0.8; font-size:0.9em; word-break:break-all;'>" + escapeHtml(src.Url) + "</div>" +
                                         "<div style='margin-top:4px; font-size:0.9em;'>" +
                                             "Gyldige: <strong>" + (src.ValidCount || 0) + "</strong> | " +
@@ -426,7 +434,7 @@
                         const url = page.querySelector("#tsjNewUrl").value.trim();
                         const provider = page.querySelector("#tsjNewProvider").value;
                         const contentFilter = page.querySelector("#tsjNewContentType").value || "auto";
-                        const rawMax = parseInt(page.querySelector("#tsjNewMax").value, 10); const maxItems = isNaN(rawMax) ? 0 : Math.max(0, Math.min(5000, rawMax));
+                        const rawMax = parseInt(page.querySelector("#tsjNewMax").value, 10); const maxItems = isNaN(rawMax) ? 0 : Math.max(0, Math.min(2147483647, rawMax));
 
                         if (!name || !url) {
                             setStatus("Udfyld både navn og link/ID før du tilføjer en kilde.", true);

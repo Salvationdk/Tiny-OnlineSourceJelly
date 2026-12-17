@@ -81,6 +81,7 @@ public static class SyncService
     private static DateTime? ScheduledPartialUtc;
     private static string? ScheduledSourceId;
     private static ILogger? LastLogger;
+    private static ILibraryManager? LastLibraryManager;
 
     private static readonly HttpClient SharedHttp = new HttpClient(new HttpClientHandler
     {
@@ -200,11 +201,24 @@ public static class SyncService
             ScheduledPartialUtc = runAtUtc;
             ScheduledSourceId = sourceId;
             PartialRetryTimer = new Timer(
-                _ =>
+                async _ =>
                 {
-                    var targetId = ScheduledSourceId;
-                    ClearScheduledPartialTimer();
-                    StartSyncInBackground(targetId, null, logger);
+                    lock (TimerLock)
+                    {
+                        if (ScheduledPartialUtc != runAtUtc) return;
+                        ClearScheduledPartialTimer();
+                    }
+
+                    try
+                    {
+                        var result = await RunSyncAsync(sourceId, LastLibraryManager, logger, CancellationToken.None).ConfigureAwait(false);
+                        if (!result.Success && result.Message == "En synkronisering kører allerede.")
+                            SchedulePartialSync(sourceId, TimeSpan.FromMinutes(1), logger);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger?.LogError(ex, "Automatisk fortsættelse fejlede");
+                    }
                 },
                 null,
                 safeDelay,
@@ -292,6 +306,7 @@ public static class SyncService
         ILogger? logger,
         CancellationToken cancellationToken)
     {
+        if (libraryManager != null) LastLibraryManager = libraryManager;
         var plugin = Plugin.Instance;
         if (plugin == null)
         {
@@ -349,7 +364,9 @@ public static class SyncService
 
             var targets = string.IsNullOrWhiteSpace(onlySourceId)
                 ? config.Sources.Where(s => s.Enabled).ToList()
-                : config.Sources.Where(s => string.Equals(s.Id, onlySourceId, StringComparison.OrdinalIgnoreCase)).ToList();
+                : onlySourceId == "__pending__"
+                    ? config.Sources.Where(s => s.Enabled && !string.IsNullOrEmpty(s.SyncCycleKey)).ToList()
+                    : config.Sources.Where(s => s.Enabled && string.Equals(s.Id, onlySourceId, StringComparison.OrdinalIgnoreCase)).ToList();
 
             if (targets.Count == 0)
             {
@@ -389,7 +406,7 @@ public static class SyncService
             var result = new SyncResultDto { Success = true };
             var hadAbort = false;
             var totalInvalidOverall = 0;
-            TimeSpan? smallestPartialDelay = null;
+            TimeSpan? partialDelay = null;
             var partialSourceIds = new List<string>();
 
             for (var sIdx = 0; sIdx < targets.Count; sIdx++)
@@ -483,17 +500,35 @@ public static class SyncService
                         scraped.ValidItems,
                         config.SeparateMoviesAndSeriesFolders,
                         config.RemoveInvalidItems,
-                        preserveUnseenPrevious: scraped.IsPartial,
+                        preserveUnseenPrevious: scraped.IsPartial || scraped.HasUncertainErrors,
                         SharedHttp,
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken,
+                        scraped.ValidKeys,
+                        scraped.ProtectedKeys).ConfigureAwait(false);
 
-                    source.ValidCount = exported.ValidCount;
+                    // Advance the durable cursor only after export and state-file commit.
+                    source.SyncCycleKey = scraped.IsPartial ? scraped.CycleKey : string.Empty;
+                    source.SyncCatalogJson = scraped.IsPartial ? scraped.CatalogJson : string.Empty;
+                    source.SyncProcessedIds = scraped.IsPartial ? scraped.ProcessedIds : new List<string>();
+                    source.SyncValidKeys = scraped.IsPartial ? scraped.ValidKeys : new List<string>();
+                    source.SyncProtectedKeys = scraped.IsPartial ? scraped.ProtectedKeys : new List<string>();
+                    source.SyncHadUncertainErrors = scraped.IsPartial && scraped.HasUncertainErrors;
+                    source.ValidCount = scraped.ValidKeys.Count;
+                    if (scraped.HasUncertainErrors)
+                    {
+                        source.LastError = "Kataloget kunne ikke verificeres fuldstændigt. Eksisterende titler bevaret.";
+                        hadAbort = true;
+                    }
+                    else if (scraped.IsPartial && !config.AutoResumePartialSync)
+                    {
+                        source.LastError = "Delvis synkronisering gemt. Start synkroniseringen igen for at fortsætte.";
+                    }
                     source.AddedCount = exported.AddedCount;
                     source.RemovedCount = exported.RemovedCount;
                     source.InvalidCount = scraped.InvalidDetails.Count;
                     source.InvalidDetails = scraped.InvalidDetails.Take(50).ToList();
 
-                    result.TotalValid += exported.ValidCount;
+                    result.TotalValid += source.ValidCount;
                     result.TotalAdded += exported.AddedCount;
                     result.TotalRemoved += exported.RemovedCount;
                     totalInvalidOverall += scraped.InvalidDetails.Count;
@@ -508,9 +543,9 @@ public static class SyncService
                             ? $"Delvis sync gemt; fortsætter automatisk {source.NextPartialSyncUtc}."
                             : scraped.ErrorMessage;
                         partialSourceIds.Add(source.Id);
-                        if (!smallestPartialDelay.HasValue || delay < smallestPartialDelay.Value)
+                        if (!partialDelay.HasValue || delay > partialDelay.Value)
                         {
-                            smallestPartialDelay = delay;
+                            partialDelay = delay;
                         }
                     }
 
@@ -521,6 +556,7 @@ public static class SyncService
                         p.TotalRemoved = result.TotalRemoved;
                         p.TotalInvalid = totalInvalidOverall;
                     });
+                    plugin.SaveConfiguration();
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -551,17 +587,15 @@ public static class SyncService
                 }
             }
 
-            var hasPartial = smallestPartialDelay.HasValue && config.AutoResumePartialSync;
+            var hasPartial = partialDelay.HasValue && config.AutoResumePartialSync;
             if (hasPartial)
             {
-                var nextId = !string.IsNullOrWhiteSpace(onlySourceId)
-                    ? onlySourceId
-                    : (partialSourceIds.Count == 1 ? partialSourceIds[0] : null);
-                SchedulePartialSync(nextId, smallestPartialDelay!.Value, logger);
+                var nextId = partialSourceIds.Count == 1 ? partialSourceIds[0] : "__pending__";
+                SchedulePartialSync(nextId, partialDelay!.Value, logger);
             }
 
             var nextRunUtcText = hasPartial
-                ? DateTime.UtcNow.Add(smallestPartialDelay!.Value).ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+                ? DateTime.UtcNow.Add(partialDelay!.Value).ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
                 : string.Empty;
 
             result.Success = !hadAbort;
@@ -595,6 +629,16 @@ public static class SyncService
             });
 
             return result;
+        }
+        catch (OperationCanceledException)
+        {
+            UpdateProgress(p => { p.IsRunning = false; p.HasCompleted = true; p.Success = false; p.Phase = "Afbrudt"; p.Message = "Synkronisering afbrudt."; });
+            throw;
+        }
+        catch (Exception ex)
+        {
+            UpdateProgress(p => { p.IsRunning = false; p.HasCompleted = true; p.Success = false; p.Phase = "Fejl"; p.Message = ex.Message; });
+            throw;
         }
         finally
         {

@@ -31,6 +31,9 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
+      - name: Test katalog, batch og oprydning
+        run: dotnet run --project tests/TinyOnlineSourceJelly.Tests.csproj -c Release
+
       - name: Byg og udgiv plugin
         run: |
           dotnet publish "$PROJECT_PATH" -c Release -o dist/plugin \

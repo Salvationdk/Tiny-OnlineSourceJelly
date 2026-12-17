@@ -61,6 +61,19 @@ public class SourceEntry
 
     public int MaxItems { get; set; } = 0;
 
+    // Checkpoint committed only after successful export of the batch.
+    public string SyncCycleKey { get; set; } = string.Empty;
+
+    public string SyncCatalogJson { get; set; } = string.Empty;
+
+    public List<string> SyncProcessedIds { get; set; } = new List<string>();
+
+    public List<string> SyncValidKeys { get; set; } = new List<string>();
+
+    public List<string> SyncProtectedKeys { get; set; } = new List<string>();
+
+    public bool SyncHadUncertainErrors { get; set; }
+
     public int ValidCount { get; set; }
 
     public int AddedCount { get; set; }

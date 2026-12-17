@@ -53,7 +53,9 @@ public static class LibraryExporter
         bool removeInvalid,
         bool preserveUnseenPrevious,
         HttpClient http,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IEnumerable<string>? cycleValidKeys = null,
+        IEnumerable<string>? protectedKeys = null)
     {
         var summary = new ExportSummary { ValidCount = validItems.Count };
         var sep = Path.DirectorySeparatorChar;
@@ -74,7 +76,8 @@ public static class LibraryExporter
 
         var cleanBaseUrl = serverBaseUrl.TrimEnd('/');
         var sourceFolder = SanitizeName(source.Name, "Kilde", 60);
-        var activeKeysThisRun = new HashSet<string>(StringComparer.Ordinal);
+        var activeKeysThisRun = new HashSet<string>(cycleValidKeys ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+        activeKeysThisRun.UnionWith(protectedKeys ?? Enumerable.Empty<string>());
 
         foreach (var item in validItems)
         {
@@ -85,9 +88,7 @@ public static class LibraryExporter
                 : item.DirectStreamUrl;
 
             if (string.IsNullOrWhiteSpace(streamTarget))
-            {
-                continue;
-            }
+                throw new IOException($"Ingen streamadresse for {item.ItemId}.");
 
             var key = $"{item.Provider}:{item.ItemId}";
             ExportedEntry exportedEntry;
@@ -121,7 +122,7 @@ public static class LibraryExporter
 
             if (string.IsNullOrWhiteSpace(exportedEntry.ItemDir))
             {
-                continue;
+                throw new IOException($"Kunne ikke eksportere {item.ItemId} til biblioteket.");
             }
 
             if (!previous.ContainsKey(key))
@@ -135,10 +136,10 @@ public static class LibraryExporter
 
         if (removeInvalid && !preserveUnseenPrevious)
         {
-            var toRemove = previous.Keys.Where(k => !activeKeysThisRun.Contains(k) && !otherKeys.Contains(k)).ToList();
+            var toRemove = previous.Keys.Where(k => !activeKeysThisRun.Contains(k)).ToList();
             foreach (var remKey in toRemove)
             {
-                if (DeleteExportedEntry(rootFull, rootPrefix, previous[remKey]))
+                if (!otherKeys.Contains(remKey) && DeleteExportedEntry(rootFull, rootPrefix, previous[remKey]))
                 {
                     summary.RemovedCount++;
                 }
@@ -148,7 +149,9 @@ public static class LibraryExporter
         }
 
         var stateJson = JsonSerializer.Serialize(current, new JsonSerializerOptions { WriteIndented = true });
-        await File.WriteAllTextAsync(statePath, stateJson, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        var temporaryState = statePath + ".tmp";
+        await File.WriteAllTextAsync(temporaryState, stateJson, Utf8NoBom, cancellationToken).ConfigureAwait(false);
+        File.Move(temporaryState, statePath, overwrite: true);
         return summary;
     }
 
@@ -302,7 +305,7 @@ public static class LibraryExporter
 
         if (string.Equals(entry.Kind, "Episode", StringComparison.OrdinalIgnoreCase))
         {
-            if (Directory.Exists(itemFull) && !string.IsNullOrWhiteSpace(entry.FileBase))
+            if (Directory.Exists(itemFull) && !string.IsNullOrWhiteSpace(entry.FileBase) && Path.GetFileName(entry.FileBase) == entry.FileBase)
             {
                 var safeBase = entry.FileBase;
                 foreach (var ext in new[] { ".strm", ".nfo", "-thumb.jpg" })
@@ -335,8 +338,21 @@ public static class LibraryExporter
 
         if (Directory.Exists(itemFull))
         {
-            Directory.Delete(itemFull, recursive: true);
-            return true;
+            // Only remove plugin-generated files; never recursively delete user media.
+            if (string.IsNullOrWhiteSpace(entry.FileBase) || Path.GetFileName(entry.FileBase) != entry.FileBase)
+                return false;
+            foreach (var name in new[] { entry.FileBase + ".strm", entry.FileBase + ".nfo", "poster.jpg", "fanart.jpg" })
+            {
+                var file = Path.Combine(itemFull, name);
+                if (File.Exists(file)) { File.Delete(file); deletedAny = true; }
+            }
+            foreach (var file in Directory.EnumerateFiles(itemFull, entry.FileBase + ".*.vtt"))
+            {
+                File.Delete(file);
+                deletedAny = true;
+            }
+            if (!Directory.EnumerateFileSystemEntries(itemFull).Any()) Directory.Delete(itemFull);
+            return deletedAny;
         }
 
         return false;
@@ -349,7 +365,7 @@ public static class LibraryExporter
         {
             if (!Directory.EnumerateFiles(seasonFull, "*.strm", SearchOption.AllDirectories).Any())
             {
-                Directory.Delete(seasonFull, recursive: true);
+                RemoveKnownMetadataAndEmptyDirectory(seasonFull, new[] { "season.nfo" });
             }
         }
 
@@ -358,9 +374,20 @@ public static class LibraryExporter
         {
             if (!Directory.EnumerateFiles(seriesFull, "*.strm", SearchOption.AllDirectories).Any())
             {
-                Directory.Delete(seriesFull, recursive: true);
+                RemoveKnownMetadataAndEmptyDirectory(seriesFull, new[] { "tvshow.nfo", "poster.jpg", "fanart.jpg" });
             }
         }
+    }
+
+    private static void RemoveKnownMetadataAndEmptyDirectory(string directory, string[] knownNames)
+    {
+        if (Directory.EnumerateFileSystemEntries(directory).Any(p => !knownNames.Contains(Path.GetFileName(p), StringComparer.Ordinal))) return;
+        foreach (var name in knownNames)
+        {
+            var path = Path.Combine(directory, name);
+            if (File.Exists(path)) File.Delete(path);
+        }
+        if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
     }
 
     private static string? ResolveSafePath(string rootFull, string rootPrefix, string relativeUnixPath, int minDepth)
@@ -377,7 +404,18 @@ public static class LibraryExporter
         }
 
         var combined = Path.GetFullPath(Path.Combine(rootFull, relativeUnixPath.Replace('/', Path.DirectorySeparatorChar)));
-        return combined.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) ? combined : null;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!combined.StartsWith(rootPrefix, comparison)) return null;
+        // Refuse to follow directory symlinks/junctions during cleanup.
+        var current = combined;
+        while (!string.Equals(current, rootFull, comparison))
+        {
+            if (Directory.Exists(current) && File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint)) return null;
+            var parent = Path.GetDirectoryName(current);
+            if (parent == null || parent == current) return null;
+            current = parent;
+        }
+        return combined;
     }
 
     private static string ToRelativeUnixPath(string rootFull, string fullPath) =>
@@ -490,7 +528,7 @@ public static class LibraryExporter
 
             await File.WriteAllBytesAsync(destinationPath, bytes, cancellationToken).ConfigureAwait(false);
         }
-        catch
+        catch when (!cancellationToken.IsCancellationRequested)
         {
             // Cover/undertekster er valgfri berigelse; fejler ikke hele stream-eksporten
         }
@@ -509,9 +547,9 @@ public static class LibraryExporter
             return JsonSerializer.Deserialize<Dictionary<string, ExportedEntry>>(raw)
                    ?? new Dictionary<string, ExportedEntry>(StringComparer.Ordinal);
         }
-        catch
+        catch (Exception ex)
         {
-            return new Dictionary<string, ExportedEntry>(StringComparer.Ordinal);
+            throw new IOException($"Kunne ikke læse bibliotekets statusfil {statePath}. Ingen oprydning udføres.", ex);
         }
     }
 
