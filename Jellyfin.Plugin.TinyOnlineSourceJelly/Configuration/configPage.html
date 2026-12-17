@@ -52,6 +52,14 @@
                             <input id="tsjRemoveInvalid" type="checkbox" is="emby-checkbox" />
                             <span>Fjern ugyldige / udløbne titler automatisk fra mappen</span>
                         </label>
+                        <div class="fieldDescription checkboxFieldDescription">Fjerner kun mapper og filer som plugin'et selv har oprettet og registreret. Springes automatisk over ved partial sync eller login-/tokenfejl.</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="tsjAutoPartialSync" type="checkbox" is="emby-checkbox" />
+                            <span>Kør automatisk partial sync ved kildebegrænsninger eller store lister</span>
+                        </label>
                         <div class="fieldDescription checkboxFieldDescription">Fjerner kun mapper og filer som plugin'et selv har oprettet og registreret. Springes automatisk over ved login-/tokenfejl.</div>
                     </div>
 
@@ -151,7 +159,7 @@
                     </div>
                     <div class="inputContainer" style="margin:0;">
                         <label class="inputLabel inputLabelUnfocused" for="tsjNewMax">Maks. titler</label>
-                        <input id="tsjNewMax" type="number" is="emby-input" min="1" max="200" value="30" />
+                        <input id="tsjNewMax" type="number" is="emby-input" min="0" max="5000" value="0" />
                     </div>
                     <div>
                         <button id="tsjAddSourceBtn" is="emby-button" type="button" class="raised button-submit">
@@ -235,7 +243,7 @@
                             ? "<div style='color:#ff8a80; margin-top:4px; font-size:0.9em;'>Fejl: " + escapeHtml(src.LastError) + "</div>"
                             : "";
 
-                        const lastSync = src.LastSyncUtc ? escapeHtml(src.LastSyncUtc) : "Aldrig";
+                        const lastSync = src.LastSyncUtc ? escapeHtml(src.LastSyncUtc) : "Aldrig"; const nextPartial = src.NextPartialSyncUtc ? (" | Næste partial sync: " + escapeHtml(src.NextPartialSyncUtc)) : "";
                         const stateLabel = src.Enabled ? "Aktiv" : "Pause";
                         const toggleLabel = src.Enabled ? "Sæt på pause" : "Aktivér";
                         const filterLabel = formatFilterLabel(src.ContentFilter || "auto");
@@ -252,7 +260,7 @@
                                             "Tilføjet: <strong>" + (src.AddedCount || 0) + "</strong> | " +
                                             "Ugyldige: <strong>" + (src.InvalidCount || 0) + "</strong> | " +
                                             "Fjernet: <strong>" + (src.RemovedCount || 0) + "</strong> | " +
-                                            "Sidst synkroniseret: " + lastSync +
+                                            "Sidst synkroniseret: " + lastSync + nextPartial +
                                         "</div>" +
                                         errorBox +
                                         details +
@@ -278,7 +286,7 @@
                     currentConfig.SeparateMoviesAndSeriesFolders = page.querySelector("#tsjSeparateFolders").checked;
                     currentConfig.UseDirectStreamUrls = page.querySelector("#tsjUseDirectStream").checked;
                     currentConfig.RemoveInvalidItems = page.querySelector("#tsjRemoveInvalid").checked;
-                    currentConfig.TriggerLibraryScan = page.querySelector("#tsjTriggerScan").checked;
+                    currentConfig.TriggerLibraryScan = page.querySelector("#tsjTriggerScan").checked; currentConfig.AutoResumePartialSync = page.querySelector("#tsjAutoPartialSync").checked; currentConfig.PartialSyncDelayMinutes = Math.max(1, Math.min(120, parseInt(page.querySelector("#tsjPartialDelayMin").value, 10) || 5)); currentConfig.PartialSyncBatchSize = Math.max(20, Math.min(500, parseInt(page.querySelector("#tsjPartialBatchSize").value, 10) || 120));
                     currentConfig.DrtvEmail = page.querySelector("#tsjDrtvEmail").value.trim();
                     currentConfig.DrtvPassword = page.querySelector("#tsjDrtvPassword").value;
                     currentConfig.DrtvAccessToken = page.querySelector("#tsjDrtvAccessToken").value.trim();
@@ -294,7 +302,7 @@
                         page.querySelector("#tsjSeparateFolders").checked = currentConfig.SeparateMoviesAndSeriesFolders !== false;
                         page.querySelector("#tsjUseDirectStream").checked = currentConfig.UseDirectStreamUrls !== false;
                         page.querySelector("#tsjRemoveInvalid").checked = currentConfig.RemoveInvalidItems !== false;
-                        page.querySelector("#tsjTriggerScan").checked = currentConfig.TriggerLibraryScan !== false;
+                        page.querySelector("#tsjTriggerScan").checked = currentConfig.TriggerLibraryScan !== false; page.querySelector("#tsjAutoPartialSync").checked = currentConfig.AutoResumePartialSync !== false; page.querySelector("#tsjPartialDelayMin").value = currentConfig.PartialSyncDelayMinutes || 5; page.querySelector("#tsjPartialBatchSize").value = currentConfig.PartialSyncBatchSize || 120;
                         page.querySelector("#tsjDrtvEmail").value = currentConfig.DrtvEmail || "";
                         page.querySelector("#tsjDrtvPassword").value = currentConfig.DrtvPassword || "";
                         page.querySelector("#tsjDrtvAccessToken").value = currentConfig.DrtvAccessToken || "";
@@ -418,7 +426,7 @@
                         const url = page.querySelector("#tsjNewUrl").value.trim();
                         const provider = page.querySelector("#tsjNewProvider").value;
                         const contentFilter = page.querySelector("#tsjNewContentType").value || "auto";
-                        const maxItems = Math.max(1, Math.min(200, parseInt(page.querySelector("#tsjNewMax").value, 10) || 30));
+                        const rawMax = parseInt(page.querySelector("#tsjNewMax").value, 10); const maxItems = isNaN(rawMax) ? 0 : Math.max(0, Math.min(5000, rawMax));
 
                         if (!name || !url) {
                             setStatus("Udfyld både navn og link/ID før du tilføjer en kilde.", true);

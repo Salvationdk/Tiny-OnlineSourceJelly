@@ -18,6 +18,12 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool UseDirectStreamUrls { get; set; } = true;
 
+    public bool AutoResumePartialSync { get; set; } = true;
+
+    public int PartialSyncDelayMinutes { get; set; } = 5;
+
+    public int PartialSyncBatchSize { get; set; } = 120;
+
     public string DrtvEmail { get; set; } = string.Empty;
 
     public string DrtvPassword { get; set; } = string.Empty;
@@ -53,7 +59,7 @@ public class SourceEntry
 
     public bool Enabled { get; set; } = true;
 
-    public int MaxItems { get; set; } = 30;
+    public int MaxItems { get; set; } = 0;
 
     public int ValidCount { get; set; }
 
@@ -64,6 +70,8 @@ public class SourceEntry
     public int InvalidCount { get; set; }
 
     public string LastSyncUtc { get; set; } = string.Empty;
+
+    public string NextPartialSyncUtc { get; set; } = string.Empty;
 
     public string LastError { get; set; } = string.Empty;
 

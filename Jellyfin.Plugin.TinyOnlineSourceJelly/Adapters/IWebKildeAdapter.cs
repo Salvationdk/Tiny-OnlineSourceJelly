@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Threading;
@@ -24,6 +25,24 @@ public interface IWebKildeAdapter
 
     Task<StreamResolution> ResolveStreamAsync(string itemId, HttpClient http, CancellationToken cancellationToken);
 }
+
+public interface IProgressAwareWebKildeAdapter : IWebKildeAdapter
+{
+    Task<ScrapeResult> ScrapeItemsAsync(
+        SourceEntry source,
+        HttpClient http,
+        Action<ScrapeProgressUpdate>? onProgress,
+        CancellationToken cancellationToken);
+}
+
+public sealed record ScrapeProgressUpdate(
+    string Phase,
+    int CurrentIndex,
+    int TotalItems,
+    string CurrentTitle,
+    int ValidCount,
+    int InvalidCount,
+    string? LatestError = null);
 
 public class MediaItemInfo
 {
@@ -70,9 +89,26 @@ public class MediaItemInfo
     public bool UseRedirectEndpoint { get; set; } = true;
 }
 
+public sealed class SourceRateLimitException : Exception
+{
+    public TimeSpan? RetryAfter { get; }
+
+    public SourceRateLimitException(string message, TimeSpan? retryAfter = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        RetryAfter = retryAfter;
+    }
+}
+
 public class ScrapeResult
 {
     public bool AbortExport { get; set; }
+
+    public bool IsPartial { get; set; }
+
+    public TimeSpan? RecommendedRetryDelay { get; set; }
+
+    public int DiscoveredTotal { get; set; }
 
     public string ErrorMessage { get; set; } = string.Empty;
 

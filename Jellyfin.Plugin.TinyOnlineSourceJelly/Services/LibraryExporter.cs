@@ -51,6 +51,7 @@ public static class LibraryExporter
         List<MediaItemInfo> validItems,
         bool separateMoviesAndSeriesFolders,
         bool removeInvalid,
+        bool preserveUnseenPrevious,
         HttpClient http,
         CancellationToken cancellationToken)
     {
@@ -67,12 +68,13 @@ public static class LibraryExporter
 
         var previous = LoadState(statePath);
         var otherKeys = LoadOtherSourceKeys(stateDir, statePath);
-        var current = new Dictionary<string, ExportedEntry>(StringComparer.Ordinal);
+        var current = new Dictionary<string, ExportedEntry>(previous, StringComparer.Ordinal);
         var writtenSeries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var writtenSeasons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         var cleanBaseUrl = serverBaseUrl.TrimEnd('/');
         var sourceFolder = SanitizeName(source.Name, "Kilde", 60);
+        var activeKeysThisRun = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var item in validItems)
         {
@@ -127,32 +129,21 @@ public static class LibraryExporter
                 summary.AddedCount++;
             }
 
+            activeKeysThisRun.Add(key);
             current[key] = exportedEntry;
         }
 
-        if (removeInvalid)
+        if (removeInvalid && !preserveUnseenPrevious)
         {
-            foreach (var old in previous)
+            var toRemove = previous.Keys.Where(k => !activeKeysThisRun.Contains(k) && !otherKeys.Contains(k)).ToList();
+            foreach (var remKey in toRemove)
             {
-                if (current.ContainsKey(old.Key) || otherKeys.Contains(old.Key))
-                {
-                    continue;
-                }
-
-                if (DeleteExportedEntry(rootFull, rootPrefix, old.Value))
+                if (DeleteExportedEntry(rootFull, rootPrefix, previous[remKey]))
                 {
                     summary.RemovedCount++;
                 }
-            }
-        }
-        else
-        {
-            foreach (var old in previous)
-            {
-                if (!current.ContainsKey(old.Key))
-                {
-                    current[old.Key] = old.Value;
-                }
+
+                current.Remove(remKey);
             }
         }
 

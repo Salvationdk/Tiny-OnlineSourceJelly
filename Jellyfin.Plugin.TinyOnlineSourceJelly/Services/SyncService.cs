@@ -16,6 +16,8 @@ public class SyncResultDto
 {
     public bool Success { get; set; }
 
+    public bool Started { get; set; }
+
     public string Message { get; set; } = string.Empty;
 
     public int TotalAdded { get; set; }
@@ -25,9 +27,61 @@ public class SyncResultDto
     public int TotalValid { get; set; }
 }
 
+public class SyncProgressSnapshot
+{
+    public bool IsRunning { get; set; }
+
+    public bool HasCompleted { get; set; }
+
+    public bool Success { get; set; } = true;
+
+    public bool PartialSyncScheduled { get; set; }
+
+    public string NextPartialSyncUtc { get; set; } = string.Empty;
+
+    public string CurrentSourceName { get; set; } = string.Empty;
+
+    public string Phase { get; set; } = string.Empty;
+
+    public int CurrentSourceIndex { get; set; }
+
+    public int TotalSources { get; set; }
+
+    public int CurrentItemIndex { get; set; }
+
+    public int TotalItems { get; set; }
+
+    public string CurrentItemTitle { get; set; } = string.Empty;
+
+    public int TotalValid { get; set; }
+
+    public int TotalAdded { get; set; }
+
+    public int TotalRemoved { get; set; }
+
+    public int TotalInvalid { get; set; }
+
+    public string Message { get; set; } = string.Empty;
+
+    public string StartedUtc { get; set; } = string.Empty;
+
+    public string FinishedUtc { get; set; } = string.Empty;
+
+    public List<string> RecentErrors { get; set; } = new List<string>();
+}
+
 public static class SyncService
 {
     private static readonly SemaphoreSlim SyncLock = new SemaphoreSlim(1, 1);
+    private static readonly object ProgressLock = new object();
+    private static readonly object TimerLock = new object();
+
+    private static SyncProgressSnapshot CurrentProgress = new SyncProgressSnapshot();
+    private static Timer? PartialRetryTimer;
+    private static DateTime? ScheduledPartialUtc;
+    private static string? ScheduledSourceId;
+    private static ILogger? LastLogger;
+
     private static readonly HttpClient SharedHttp = new HttpClient(new HttpClientHandler
     {
         AllowAutoRedirect = true,
@@ -59,7 +113,180 @@ public static class SyncService
         return Adapters.FirstOrDefault(a => a.CanHandle(source.Url));
     }
 
-    public static async Task<SyncResultDto> RunSyncAsync(
+    public static SyncProgressSnapshot GetProgress()
+    {
+        lock (ProgressLock)
+        {
+            DateTime? nextUtc;
+            lock (TimerLock)
+            {
+                nextUtc = ScheduledPartialUtc;
+            }
+
+            var nextText = nextUtc.HasValue
+                ? nextUtc.Value.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+                : CurrentProgress.NextPartialSyncUtc;
+
+            return new SyncProgressSnapshot
+            {
+                IsRunning = CurrentProgress.IsRunning,
+                HasCompleted = CurrentProgress.HasCompleted,
+                Success = CurrentProgress.Success,
+                PartialSyncScheduled = nextUtc.HasValue || CurrentProgress.PartialSyncScheduled,
+                NextPartialSyncUtc = nextText,
+                CurrentSourceName = CurrentProgress.CurrentSourceName,
+                Phase = CurrentProgress.Phase,
+                CurrentSourceIndex = CurrentProgress.CurrentSourceIndex,
+                TotalSources = CurrentProgress.TotalSources,
+                CurrentItemIndex = CurrentProgress.CurrentItemIndex,
+                TotalItems = CurrentProgress.TotalItems,
+                CurrentItemTitle = CurrentProgress.CurrentItemTitle,
+                TotalValid = CurrentProgress.TotalValid,
+                TotalAdded = CurrentProgress.TotalAdded,
+                TotalRemoved = CurrentProgress.TotalRemoved,
+                TotalInvalid = CurrentProgress.TotalInvalid,
+                Message = CurrentProgress.Message,
+                StartedUtc = CurrentProgress.StartedUtc,
+                FinishedUtc = CurrentProgress.FinishedUtc,
+                RecentErrors = new List<string>(CurrentProgress.RecentErrors),
+            };
+        }
+    }
+
+    private static void UpdateProgress(Action<SyncProgressSnapshot> updater)
+    {
+        lock (ProgressLock)
+        {
+            updater(CurrentProgress);
+        }
+    }
+
+    private static void AddRecentError(string error)
+    {
+        if (string.IsNullOrWhiteSpace(error))
+        {
+            return;
+        }
+
+        lock (ProgressLock)
+        {
+            CurrentProgress.RecentErrors.Add(error);
+            if (CurrentProgress.RecentErrors.Count > 20)
+            {
+                CurrentProgress.RecentErrors.RemoveAt(0);
+            }
+        }
+    }
+
+    private static void ClearScheduledPartialTimer()
+    {
+        lock (TimerLock)
+        {
+            PartialRetryTimer?.Dispose();
+            PartialRetryTimer = null;
+            ScheduledPartialUtc = null;
+            ScheduledSourceId = null;
+        }
+    }
+
+    private static void SchedulePartialSync(string? sourceId, TimeSpan delay, ILogger? logger)
+    {
+        var safeDelay = delay < TimeSpan.FromSeconds(15) ? TimeSpan.FromSeconds(15) : delay;
+        var runAtUtc = DateTime.UtcNow.Add(safeDelay);
+
+        lock (TimerLock)
+        {
+            PartialRetryTimer?.Dispose();
+            ScheduledPartialUtc = runAtUtc;
+            ScheduledSourceId = sourceId;
+            PartialRetryTimer = new Timer(
+                _ =>
+                {
+                    var targetId = ScheduledSourceId;
+                    ClearScheduledPartialTimer();
+                    StartSyncInBackground(targetId, null, logger);
+                },
+                null,
+                safeDelay,
+                Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    public static SyncResultDto StartSyncInBackground(
+        string? onlySourceId,
+        ILibraryManager? libraryManager,
+        ILogger? logger)
+    {
+        if (logger != null)
+        {
+            LastLogger = logger;
+        }
+
+        lock (ProgressLock)
+        {
+            if (CurrentProgress.IsRunning)
+            {
+                return new SyncResultDto
+                {
+                    Success = false,
+                    Started = false,
+                    Message = "En synkronisering kører allerede.",
+                };
+            }
+
+            CurrentProgress = new SyncProgressSnapshot
+            {
+                IsRunning = true,
+                HasCompleted = false,
+                Success = true,
+                PartialSyncScheduled = false,
+                NextPartialSyncUtc = string.Empty,
+                Phase = "Starter synkronisering...",
+                Message = "Synkronisering startet...",
+                StartedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'"),
+            };
+        }
+
+        ClearScheduledPartialTimer();
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RunSyncInternalAsync(onlySourceId, libraryManager, LastLogger, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LastLogger?.LogError(ex, "Uventet fejl i baggrundssynkronisering for TinyOnlineSourceJelly");
+                UpdateProgress(p =>
+                {
+                    p.IsRunning = false;
+                    p.HasCompleted = true;
+                    p.Success = false;
+                    p.Phase = "Fejl";
+                    p.Message = $"Synkronisering fejlede: {ex.Message}";
+                    p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+                });
+                AddRecentError(ex.Message);
+            }
+        });
+
+        return new SyncResultDto
+        {
+            Success = true,
+            Started = true,
+            Message = "Synkronisering startet...",
+        };
+    }
+
+    public static Task<SyncResultDto> RunSyncAsync(
+        string? onlySourceId,
+        ILibraryManager? libraryManager,
+        ILogger? logger,
+        CancellationToken cancellationToken) =>
+        RunSyncInternalAsync(onlySourceId, libraryManager, logger, cancellationToken);
+
+    private static async Task<SyncResultDto> RunSyncInternalAsync(
         string? onlySourceId,
         ILibraryManager? libraryManager,
         ILogger? logger,
@@ -68,6 +295,15 @@ public static class SyncService
         var plugin = Plugin.Instance;
         if (plugin == null)
         {
+            UpdateProgress(p =>
+            {
+                p.IsRunning = false;
+                p.HasCompleted = true;
+                p.Success = false;
+                p.Phase = "Fejl";
+                p.Message = "Plugin er ikke initialiseret.";
+                p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+            });
             return new SyncResultDto { Success = false, Message = "Plugin er ikke initialiseret." };
         }
 
@@ -81,20 +317,32 @@ public static class SyncService
             var config = plugin.Configuration;
             if (string.IsNullOrWhiteSpace(config.OutputDirectory))
             {
-                return new SyncResultDto
+                const string msg = "Angiv først en biblioteksmappe i indstillingerne og tryk Gem.";
+                UpdateProgress(p =>
                 {
-                    Success = false,
-                    Message = "Angiv først en biblioteksmappe i indstillingerne og tryk Gem.",
-                };
+                    p.IsRunning = false;
+                    p.HasCompleted = true;
+                    p.Success = false;
+                    p.Phase = "Fejl";
+                    p.Message = msg;
+                    p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+                });
+                return new SyncResultDto { Success = false, Message = msg };
             }
 
             if (!config.UseDirectStreamUrls && string.IsNullOrWhiteSpace(config.ServerBaseUrl))
             {
-                return new SyncResultDto
+                const string msg = "Angiv Jellyfin-serverens URL i indstillingerne, eller slå direkte HLS-URL til.";
+                UpdateProgress(p =>
                 {
-                    Success = false,
-                    Message = "Angiv Jellyfin-serverens URL i indstillingerne, eller slå direkte HLS-URL til.",
-                };
+                    p.IsRunning = false;
+                    p.HasCompleted = true;
+                    p.Success = false;
+                    p.Phase = "Fejl";
+                    p.Message = msg;
+                    p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+                });
+                return new SyncResultDto { Success = false, Message = msg };
             }
 
             var serverBaseUrl = (config.ServerBaseUrl ?? string.Empty).Trim().TrimEnd('/');
@@ -105,30 +353,110 @@ public static class SyncService
 
             if (targets.Count == 0)
             {
-                return new SyncResultDto { Success = true, Message = "Ingen aktive kilder at synkronisere." };
+                const string msg = "Ingen aktive kilder at synkronisere.";
+                UpdateProgress(p =>
+                {
+                    p.IsRunning = false;
+                    p.HasCompleted = true;
+                    p.Success = true;
+                    p.Phase = "Færdig";
+                    p.Message = msg;
+                    p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+                });
+                return new SyncResultDto { Success = true, Message = msg };
             }
+
+            UpdateProgress(p =>
+            {
+                p.IsRunning = true;
+                p.HasCompleted = false;
+                p.Success = true;
+                p.PartialSyncScheduled = false;
+                p.NextPartialSyncUtc = string.Empty;
+                p.TotalSources = targets.Count;
+                p.CurrentSourceIndex = 0;
+                p.TotalValid = 0;
+                p.TotalAdded = 0;
+                p.TotalRemoved = 0;
+                p.TotalInvalid = 0;
+                p.RecentErrors.Clear();
+                if (string.IsNullOrWhiteSpace(p.StartedUtc))
+                {
+                    p.StartedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+                }
+            });
 
             var result = new SyncResultDto { Success = true };
             var hadAbort = false;
+            var totalInvalidOverall = 0;
+            TimeSpan? smallestPartialDelay = null;
+            var partialSourceIds = new List<string>();
 
-            foreach (var source in targets)
+            for (var sIdx = 0; sIdx < targets.Count; sIdx++)
             {
+                var source = targets[sIdx];
                 cancellationToken.ThrowIfCancellationRequested();
                 source.LastSyncUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm 'UTC'");
+                source.NextPartialSyncUtc = string.Empty;
                 source.LastError = string.Empty;
                 source.InvalidDetails = new List<string>();
+
+                UpdateProgress(p =>
+                {
+                    p.CurrentSourceIndex = sIdx + 1;
+                    p.CurrentSourceName = source.Name;
+                    p.CurrentItemIndex = 0;
+                    p.TotalItems = 0;
+                    p.CurrentItemTitle = string.Empty;
+                    p.Phase = "Henter katalog...";
+                    p.Message = $"Kilde {sIdx + 1}/{targets.Count}: {source.Name} – henter katalog...";
+                });
 
                 var adapter = ResolveAdapter(source);
                 if (adapter == null)
                 {
                     source.LastError = "Ingen kompatibel lovlig adapter fundet for dette link.";
+                    AddRecentError($"{source.Name}: {source.LastError}");
                     hadAbort = true;
                     continue;
                 }
 
                 try
                 {
-                    var scraped = await adapter.ScrapeItemsAsync(source, SharedHttp, cancellationToken).ConfigureAwait(false);
+                    ScrapeResult scraped;
+                    if (adapter is IProgressAwareWebKildeAdapter progressAdapter)
+                    {
+                        var baseValid = result.TotalValid;
+                        var baseInvalid = totalInvalidOverall;
+                        scraped = await progressAdapter.ScrapeItemsAsync(
+                            source,
+                            SharedHttp,
+                            upd =>
+                            {
+                                UpdateProgress(p =>
+                                {
+                                    p.Phase = upd.Phase;
+                                    p.CurrentItemIndex = upd.CurrentIndex;
+                                    p.TotalItems = upd.TotalItems;
+                                    p.CurrentItemTitle = upd.CurrentTitle;
+                                    p.TotalValid = baseValid + upd.ValidCount;
+                                    p.TotalInvalid = baseInvalid + upd.InvalidCount;
+                                    p.Message = upd.TotalItems > 0
+                                        ? $"{source.Name}: {upd.Phase} ({upd.CurrentIndex}/{upd.TotalItems})"
+                                        : $"{source.Name}: {upd.Phase}";
+                                });
+                                if (!string.IsNullOrWhiteSpace(upd.LatestError))
+                                {
+                                    AddRecentError($"{source.Name}: {upd.LatestError}");
+                                }
+                            },
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        scraped = await adapter.ScrapeItemsAsync(source, SharedHttp, cancellationToken).ConfigureAwait(false);
+                    }
+
                     if (scraped.AbortExport)
                     {
                         source.LastError = string.IsNullOrWhiteSpace(scraped.ErrorMessage)
@@ -136,9 +464,17 @@ public static class SyncService
                             : scraped.ErrorMessage;
                         source.InvalidCount = scraped.InvalidDetails.Count;
                         source.InvalidDetails = scraped.InvalidDetails.Take(50).ToList();
+                        totalInvalidOverall += scraped.InvalidDetails.Count;
+                        AddRecentError($"{source.Name}: {source.LastError}");
                         hadAbort = true;
                         continue;
                     }
+
+                    UpdateProgress(p =>
+                    {
+                        p.Phase = "Skriver .strm/.nfo/covers/undertekster...";
+                        p.Message = $"{source.Name}: eksporterer {scraped.ValidItems.Count} titler...";
+                    });
 
                     var exported = await LibraryExporter.SyncSourceAsync(
                         config.OutputDirectory,
@@ -147,6 +483,7 @@ public static class SyncService
                         scraped.ValidItems,
                         config.SeparateMoviesAndSeriesFolders,
                         config.RemoveInvalidItems,
+                        preserveUnseenPrevious: scraped.IsPartial,
                         SharedHttp,
                         cancellationToken).ConfigureAwait(false);
 
@@ -159,10 +496,36 @@ public static class SyncService
                     result.TotalValid += exported.ValidCount;
                     result.TotalAdded += exported.AddedCount;
                     result.TotalRemoved += exported.RemovedCount;
+                    totalInvalidOverall += scraped.InvalidDetails.Count;
+
+                    if (scraped.IsPartial && config.AutoResumePartialSync)
+                    {
+                        var delay = scraped.RecommendedRetryDelay
+                            ?? TimeSpan.FromMinutes(Math.Clamp(config.PartialSyncDelayMinutes > 0 ? config.PartialSyncDelayMinutes : 5, 1, 120));
+                        var nextUtc = DateTime.UtcNow.Add(delay);
+                        source.NextPartialSyncUtc = nextUtc.ToString("yyyy-MM-dd HH:mm 'UTC'");
+                        source.LastError = string.IsNullOrWhiteSpace(scraped.ErrorMessage)
+                            ? $"Delvis sync gemt; fortsætter automatisk {source.NextPartialSyncUtc}."
+                            : scraped.ErrorMessage;
+                        partialSourceIds.Add(source.Id);
+                        if (!smallestPartialDelay.HasValue || delay < smallestPartialDelay.Value)
+                        {
+                            smallestPartialDelay = delay;
+                        }
+                    }
+
+                    UpdateProgress(p =>
+                    {
+                        p.TotalValid = result.TotalValid;
+                        p.TotalAdded = result.TotalAdded;
+                        p.TotalRemoved = result.TotalRemoved;
+                        p.TotalInvalid = totalInvalidOverall;
+                    });
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     source.LastError = ex.Message;
+                    AddRecentError($"{source.Name}: {ex.Message}");
                     hadAbort = true;
                     logger?.LogError(ex, "TinyOnlineSourceJelly fejl ved synkronisering af {SourceName}", source.Name);
                 }
@@ -172,6 +535,12 @@ public static class SyncService
 
             if (config.TriggerLibraryScan && libraryManager != null && (result.TotalAdded > 0 || result.TotalRemoved > 0))
             {
+                UpdateProgress(p =>
+                {
+                    p.Phase = "Starter Jellyfin biblioteksscan...";
+                    p.Message = "Starter Jellyfin biblioteksscan...";
+                });
+
                 try
                 {
                     await libraryManager.ValidateMediaLibrary(new Progress<double>(), cancellationToken).ConfigureAwait(false);
@@ -182,10 +551,49 @@ public static class SyncService
                 }
             }
 
+            var hasPartial = smallestPartialDelay.HasValue && config.AutoResumePartialSync;
+            if (hasPartial)
+            {
+                var nextId = !string.IsNullOrWhiteSpace(onlySourceId)
+                    ? onlySourceId
+                    : (partialSourceIds.Count == 1 ? partialSourceIds[0] : null);
+                SchedulePartialSync(nextId, smallestPartialDelay!.Value, logger);
+            }
+
+            var nextRunUtcText = hasPartial
+                ? DateTime.UtcNow.Add(smallestPartialDelay!.Value).ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+                : string.Empty;
+
             result.Success = !hadAbort;
-            result.Message = hadAbort
-                ? $"Delvis fejl/login påkrævet (eksisterende bibliotek bevaret). {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet."
-                : $"Synkronisering færdig: {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet.";
+            if (hasPartial)
+            {
+                result.Message = $"Delvis synkronisering gemt ({result.TotalValid} gyldige, {result.TotalAdded} nye). Fortsætter automatisk kl. {nextRunUtcText}.";
+            }
+            else if (hadAbort)
+            {
+                result.Message = $"Delvis fejl/login påkrævet (eksisterende bibliotek bevaret). {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet.";
+            }
+            else
+            {
+                result.Message = $"Synkronisering færdig: {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet.";
+            }
+
+            UpdateProgress(p =>
+            {
+                p.IsRunning = false;
+                p.HasCompleted = true;
+                p.Success = result.Success;
+                p.PartialSyncScheduled = hasPartial;
+                p.NextPartialSyncUtc = nextRunUtcText;
+                p.Phase = hasPartial ? "Venter på partial sync" : "Færdig";
+                p.Message = result.Message;
+                p.TotalValid = result.TotalValid;
+                p.TotalAdded = result.TotalAdded;
+                p.TotalRemoved = result.TotalRemoved;
+                p.TotalInvalid = totalInvalidOverall;
+                p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+            });
+
             return result;
         }
         finally
