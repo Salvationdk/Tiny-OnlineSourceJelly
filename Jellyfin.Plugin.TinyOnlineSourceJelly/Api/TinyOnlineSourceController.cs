@@ -27,6 +27,7 @@ public class TinyOnlineSourceController : ControllerBase
         _logger = logger;
     }
 
+    [HttpGet("Best/{provider}/{itemId}/master.m3u8")]
     [HttpGet("Play/{provider}/{itemId}")]
     [AllowAnonymous]
     public async Task<IActionResult> Play([FromRoute] string provider, [FromRoute] string itemId, CancellationToken cancellationToken)
@@ -58,7 +59,26 @@ public class TinyOnlineSourceController : ControllerBase
             return NotFound("Stream-vært ikke på tilladt liste.");
         }
 
+        if (Request.Path.Value?.EndsWith("/master.m3u8", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            var best = await BestHls.ReadAsync(resolution.StreamUrl, SyncService.Http, adapter.IsAllowedStreamHost, cancellationToken).ConfigureAwait(false);
+            if (best != null) return Content(best.Playlist, "application/vnd.apple.mpegurl");
+        }
         return Redirect(resolution.StreamUrl);
+    }
+
+    [HttpGet("Categories")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> Categories(CancellationToken cancellationToken) =>
+        Ok(await DrtvAdapter.GetCategoriesAsync(SyncService.Http, cancellationToken).ConfigureAwait(false));
+
+    [HttpPost("Remove/{sourceId}")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> Remove(string sourceId, [FromQuery] bool cleanup, CancellationToken cancellationToken)
+    {
+        if (!SafeIdRegex.IsMatch(sourceId)) return BadRequest();
+        var result = await SyncService.RemoveAsync(sourceId, cleanup, _libraryManager, cancellationToken).ConfigureAwait(false);
+        return Ok(result);
     }
 
     [HttpPost("Sync")]

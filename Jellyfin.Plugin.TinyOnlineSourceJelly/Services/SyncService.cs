@@ -29,6 +29,7 @@ public class SyncResultDto
 
 public class SyncProgressSnapshot
 {
+    public string Quality { get; set; } = "";
     public bool IsRunning { get; set; }
 
     public bool HasCompleted { get; set; }
@@ -107,6 +108,59 @@ public static class SyncService
         new DrtvAdapter(),
     };
 
+    private static Timer? intervalTimer;
+    private static DateTime retryAfterUtc;
+
+    public static void StartIntervalTimer(ILibraryManager manager, ILogger logger)
+    {
+        lock (TimerLock)
+        {
+            intervalTimer ??= new Timer(async _ =>
+            {
+                try
+                {
+                    var config = Plugin.Instance?.Configuration;
+                    if (config == null || config.CatalogIntervalHours <= 0 || DateTime.UtcNow < retryAfterUtc ||
+                        !config.Sources.Any(x => x.Enabled) || GetProgress().IsRunning) return;
+                    lock (TimerLock) { if (ScheduledPartialUtc.HasValue) return; }
+                    if (!DateTimeOffset.TryParse(config.LastFullUtc, out var last) ||
+                        last.AddHours(Math.Clamp(config.CatalogIntervalHours, 1, 8760)) > DateTimeOffset.UtcNow) return;
+                    retryAfterUtc = DateTime.UtcNow.AddMinutes(15);
+                    await RunSyncAsync(null, manager, logger, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex) { logger.LogError(ex, "Fejl under planlagt katalogscan"); }
+            }, null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        }
+    }
+
+    public static async Task<SyncResultDto> RemoveAsync(string id, bool cleanup, ILibraryManager manager, CancellationToken token)
+    {
+        if (!await SyncLock.WaitAsync(0, token).ConfigureAwait(false))
+            return new() { Message = "Vent til synkroniseringen er afsluttet." };
+        try
+        {
+            var plugin = Plugin.Instance!;
+            var cfg = plugin.Configuration;
+            var src = cfg.Sources.SingleOrDefault(x => x.Id == id);
+            if (src == null) return new() { Message = "Ukendt kilde." };
+            var removed = 0;
+            if (cleanup)
+            {
+                if (string.IsNullOrWhiteSpace(cfg.OutputDirectory) || !Directory.Exists(cfg.OutputDirectory))
+                    return new() { Message = "Biblioteksmappen er utilgængelig." };
+                var summary = await LibraryExporter.SyncSourceAsync(cfg.OutputDirectory, cfg.ServerBaseUrl ?? "", src,
+                    new(), cfg.SeparateMoviesAndSeriesFolders, true, false, SharedHttp, token).ConfigureAwait(false);
+                removed = summary.RemovedCount;
+            }
+            cfg.Sources.Remove(src);
+            plugin.SaveConfiguration();
+            if (cleanup && cfg.TriggerLibraryScan && removed > 0) manager.QueueLibraryScan();
+            return new() { Success = true, TotalRemoved = removed, Message = cleanup
+                ? $"Kilde fjernet. {removed} titler ryddet." : "Kilde fjernet. Filer bevaret." };
+        }
+        finally { SyncLock.Release(); }
+    }
+
     public static HttpClient Http => SharedHttp;
 
     public static IWebKildeAdapter? GetAdapterByKey(string providerKey) =>
@@ -139,6 +193,7 @@ public static class SyncService
 
             return new SyncProgressSnapshot
             {
+                Quality = CurrentProgress.Quality,
                 IsRunning = CurrentProgress.IsRunning,
                 HasCompleted = CurrentProgress.HasCompleted,
                 Success = CurrentProgress.Success,
@@ -397,6 +452,7 @@ public static class SyncService
 
             var result = new SyncResultDto { Success = true };
             var hadAbort = false;
+            var changedStreams = false;
             var totalInvalidOverall = 0;
             TimeSpan? partialDelay = null;
             var partialSourceIds = new List<string>();
@@ -432,8 +488,9 @@ public static class SyncService
                     p.CurrentItemIndex = 0;
                     p.TotalItems = 0;
                     p.CurrentItemTitle = string.Empty;
-                    p.Phase = "Henter katalog...";
-                    p.Message = $"Kilde {sIdx + 1}/{targets.Count}: {source.Name} – henter katalog...";
+                    p.Quality = source.LastQuality;
+                    p.Phase = previousBatch && source.SyncCatalogJson.Length > 0 ? "Fortsætter fra gemt katalog" : "Henter katalog...";
+                    p.Message = $"Kilde {sIdx + 1}/{targets.Count}: {source.Name} – {p.Phase}";
                 });
 
                 var adapter = ResolveAdapter(source);
@@ -490,7 +547,12 @@ public static class SyncService
                                     AddRecentError($"{source.Name}: {upd.LatestError}");
                                 }
                             },
-                            cancellationToken, item => files.Writer.TryWrite(item)).ConfigureAwait(false);
+                            cancellationToken, item =>
+                            {
+                                files.Writer.TryWrite(item);
+                                if (item.Height > 0)
+                                    UpdateProgress(p => p.Quality = $"{item.Title} · {item.Height}p · {item.Kbps} kbps");
+                            }).ConfigureAwait(false);
                             UpdateProgress(p =>
                             {
                                 p.IsExporting = true;
@@ -559,6 +621,19 @@ public static class SyncService
                         })).ConfigureAwait(false);
 
                     exported.AddedCount += streamed?.AddedCount ?? 0;
+                    if (source.SyncCycleKey != scraped.CycleKey)
+                    {
+                        source.HdCount = source.FullHdCount = source.QualityCount = 0;
+                        source.LastQuality = "";
+                    }
+                    foreach (var item in scraped.ValidItems.Where(x => x.Height > 0))
+                    {
+                        source.QualityCount++;
+                        if (item.Height >= 1080) source.FullHdCount++;
+                        else if (item.Height >= 720) source.HdCount++;
+                        source.LastQuality = $"{item.Title} · {item.Height}p · {item.Kbps} kbps";
+                        changedStreams = true;
+                    }
                     // Advance the durable cursor only after export and state-file commit.
                     source.SyncCycleKey = scraped.IsPartial ? scraped.CycleKey : string.Empty;
                     source.SyncCatalogJson = scraped.IsPartial ? scraped.CatalogJson : string.Empty;
@@ -632,7 +707,7 @@ public static class SyncService
 
             plugin.SaveConfiguration();
 
-            if (config.TriggerLibraryScan && libraryManager != null && (result.TotalAdded > 0 || result.TotalRemoved > 0))
+            if (config.TriggerLibraryScan && libraryManager != null && (changedStreams || result.TotalAdded > 0 || result.TotalRemoved > 0))
             {
                 UpdateProgress(p =>
                 {
@@ -663,6 +738,13 @@ public static class SyncService
                 plugin.SaveConfiguration();
             }
 
+            if (!hadAbort && !hasPartial && config.Sources.Where(x => x.Enabled).All(x => x.SyncCycleKey.Length == 0) &&
+                (string.IsNullOrEmpty(onlySourceId) || targets.Count == config.Sources.Count(x => x.Enabled) || onlySourceId == "__pending__"))
+            {
+                config.LastFullUtc = DateTimeOffset.UtcNow.ToString("O");
+                retryAfterUtc = DateTime.MinValue;
+                plugin.SaveConfiguration();
+            }
             var nextRunUtcText = hasPartial
                 ? GetProgress().NextPartialSyncUtc
                 : string.Empty;

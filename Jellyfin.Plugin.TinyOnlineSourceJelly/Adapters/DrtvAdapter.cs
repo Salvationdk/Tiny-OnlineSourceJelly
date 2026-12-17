@@ -182,10 +182,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var result = new ScrapeResult();
         var cfg = Plugin.Instance?.Configuration;
         var targetLimit = source.MaxItems < 0 ? 0 : source.MaxItems;
-        var batchSize = Math.Clamp(
-            cfg?.PartialSyncBatchSize > 0 ? cfg.PartialSyncBatchSize : DefaultBatchSize,
-            20,
-            MaxBatchSize);
+        var batchSize = Math.Clamp(cfg?.PartialSyncBatchSize ?? DefaultBatchSize, 0, MaxBatchSize);
         var autoResume = cfg?.AutoResumePartialSync ?? true;
         var defaultDelay = TimeSpan.FromMinutes(Math.Clamp(cfg?.PartialSyncDelayMinutes > 0 ? cfg.PartialSyncDelayMinutes : 5, 1, 120));
 
@@ -197,7 +194,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
         result.CycleKey = JsonSerializer.Serialize(new
         {
-            CatalogVersion = 3, source.Url, source.ContentFilter, source.MaxItems, source.Provider, source.Name,
+            CatalogVersion = 4, Best = cfg?.PreferBestHls, Excluded = cfg?.ExcludedCategories, source.Url, source.ContentFilter, source.MaxItems, source.Provider, source.Name,
             OutputDirectory = cfg?.OutputDirectory, ServerBaseUrl = cfg?.ServerBaseUrl,
             UseDirectStreamUrls = cfg?.UseDirectStreamUrls, SeparateMoviesAndSeriesFolders = cfg?.SeparateMoviesAndSeriesFolders,
         });
@@ -209,7 +206,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var pending = System.Threading.Channels.Channel.CreateUnbounded<DiscoveredItem>();
         var found = 0;
         var queued = 0;
-        var budget = autoResume ? batchSize : int.MaxValue;
+        var budget = autoResume && batchSize > 0 ? batchSize : int.MaxValue;
         var alreadyProcessed = new HashSet<string>(processed, StringComparer.OrdinalIgnoreCase);
         var processedInRound = 0;
         var catalogKnown = false;
@@ -218,6 +215,23 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var directNews = Uri.TryCreate(source.Url.Trim(), UriKind.Absolute, out var address)
             && NormalizeDrPagePath(address).Equals(newsPath, StringComparison.OrdinalIgnoreCase);
         var cached = resume && !string.IsNullOrWhiteSpace(source.SyncCatalogJson);
+        var excludedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!cached && cfg != null)
+        {
+            foreach (var category in cfg.ExcludedCategories.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!ValidCategory(category)) throw new InvalidOperationException("Ugyldig DR-kategori");
+                var skip = await DiscoverItemsAsync("https://www.dr.dk/drtv/kategorier/" + category, int.MaxValue,
+                    "auto", new(StringComparer.OrdinalIgnoreCase), http, null, cancellationToken).ConfigureAwait(false);
+                if (skip.RateLimited || !string.IsNullOrEmpty(skip.Error) || skip.Items.Count == 0)
+                {
+                    result.AbortExport = true;
+                    result.ErrorMessage = $"Kunne ikke kontrollere fravalgt kategori {category}. Biblioteket er bevaret.";
+                    return result;
+                }
+                excludedIds.UnionWith(skip.Items.Select(x => x.Id));
+            }
+        }
         DiscoveryOutcome? throttledNews = null;
         async Task<HashSet<string>?> NewsAsync()
         {
@@ -235,6 +249,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
         void Enqueue(DiscoveredItem candidate)
         {
+            if (excludedIds.Contains(candidate.Id)) return;
             Interlocked.Increment(ref found);
             if (queued < budget && !alreadyProcessed.Contains(candidate.Id))
             {
@@ -258,7 +273,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             CatalogValid = validKeys.Count,
             CatalogTotalKnown = catalogKnown,
         });
-        Report(new ScrapeProgressUpdate("Henter katalog og kontrollerer titler...", 0, 0, string.Empty, 0, 0));
+        Report(new ScrapeProgressUpdate(cached ? "Fortsætter fra gemt katalog" : "Henter katalog og kontrollerer titler...", 0, 0, string.Empty, 0, 0));
         var useDirect = cfg?.UseDirectStreamUrls ?? true;
         var workers = Math.Clamp(cfg?.WorkerCount ?? 2, 1, 4);
         var seriesByWorker = Enumerable.Range(0, workers).Select(_ => new Dictionary<string, SeriesMeta?>(seriesCache, StringComparer.OrdinalIgnoreCase)).ToArray();
@@ -270,6 +285,11 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 var metadata = await FetchItemMetadataAsync(candidate, seriesByWorker[slot], seasonsByWorker[slot], http, cancellationToken).ConfigureAwait(false);
                 if (metadata == null || !MatchesContentFilter(metadata.Kind, contentFilter)) return (metadata, null, null);
                 var resolved = await ResolveStreamAsync(candidate.Id, http, cancellationToken).ConfigureAwait(false);
+                if (resolved.Success && cfg?.PreferBestHls == true && !string.IsNullOrWhiteSpace(cfg.ServerBaseUrl))
+                {
+                    var best = await BestHls.ReadAsync(resolved.StreamUrl, http, IsAllowedStreamHost, cancellationToken).ConfigureAwait(false);
+                    if (best != null) { metadata.Height = best.Height; metadata.Kbps = best.Kbps; }
+                }
                 return (metadata, resolved, null);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -449,18 +469,17 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             result.ErrorMessage = throttledNews.Error ?? "DR begrænser kategoriopslag.";
             SaveCheckpoint();
         }
-        if (result.AbortExport || result.IsPartial) return result;
+        if (result.AbortExport || throttledNews != null) return result;
+        var excludedCount = discoveryOutcome.Items.RemoveAll(x => excludedIds.Contains(x.Id));
         var newsIds = await newsTask.ConfigureAwait(false);
         if (!cached)
         {
             foreach (var candidate in discoveryOutcome.Items)
                 candidate.IsNews = directNews ? true : newsIds?.Contains(candidate.Id);
         }
-        // Never prune against a changing or incomplete discovery result.
-        if (!discoveryOutcome.RateLimited && string.IsNullOrEmpty(discoveryOutcome.Error))
-        {
-            result.CatalogJson = JsonSerializer.Serialize(discoveryOutcome.Items);
-        }
+        // Reuse even incomplete inventories within a run, but keep the no-prune flag.
+        if (!discoveryOutcome.RateLimited && discoveryOutcome.Items.Count > 0)
+            result.CatalogJson = cached ? source.SyncCatalogJson : JsonSerializer.Serialize(discoveryOutcome.Items);
 
         if (!string.IsNullOrEmpty(discoveryOutcome.Error) && !discoveryOutcome.RateLimited)
         {
@@ -477,7 +496,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         result.DiscoveredTotal = discovered.Count;
         catalogKnown = !discoveryOutcome.RateLimited && string.IsNullOrEmpty(discoveryOutcome.Error);
 
-        if (discovered.Count == 0)
+        if (result.IsPartial) { SaveCheckpoint(); return result; }
+        if (discovered.Count == 0 && excludedCount == 0)
         {
             if (discoveryOutcome.RateLimited)
             {
@@ -1733,6 +1753,24 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         if (items.Count == 0 && !rateLimited && rateLimitError == null)
             rateLimitError = $"Ingen genkendte titler på {pagePath}. Felter: {shape}. Lister: {listIds.Count}, sider: {pagePaths.Count}, serieopslag: {visitedContainers.Count}.";
         return new DiscoveryOutcome(items, rateLimited, retryAfter, rateLimitError);
+    }
+
+    internal static bool ValidCategory(string slug) =>
+        Regex.IsMatch(slug, @"^[\p{L}\p{N}_-]{1,100}$");
+
+    internal static IEnumerable<string> Categories(string body) =>
+        Regex.Matches(WebUtility.HtmlDecode(body).Replace("\\/", "/"), @"/kategorier/([\p{L}\p{N}_-]+)", RegexOptions.IgnoreCase)
+            .Select(m => m.Groups[1].Value.ToLowerInvariant()).Where(ValidCategory).Distinct();
+
+    internal static async Task<string[]> GetCategoriesAsync(HttpClient http, CancellationToken token)
+    {
+        var list = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var url in new[] { $"{PlatformApi}/page?{CatalogParams}&path=%2Fkategorier&sub=Anonymous", "https://www.dr.dk/drtv/kategorier/" })
+        {
+            try { list.UnionWith(Categories(await SendGetStringAsync(url, http, token).ConfigureAwait(false))); }
+            catch (HttpRequestException) { }
+        }
+        return list.OrderBy(x => x).ToArray();
     }
 
     private static string NormalizeDrPagePath(Uri uri)

@@ -72,8 +72,23 @@
                         <input id="tsjPartialDelayMin" type="number" is="emby-input" min="1" max="120" value="5" />
                     </div>
                     <div class="inputContainer">
-                        <label class="inputLabel" for="tsjPartialBatchSize">Titler pr. batch (gemmer status og fortsætter straks)</label>
-                        <input id="tsjPartialBatchSize" type="number" is="emby-input" min="20" max="500" value="120" />
+                        <label class="inputLabel" for="tsjPartialBatchSize">Titler pr. batch (0 = hele kataloget uden batchgrænse)</label>
+                        <input id="tsjPartialBatchSize" type="number" is="emby-input" min="0" max="500" value="120" />
+                    </div>
+                    <div class="inputContainer">
+                        <label for="tsjHours">Scan DR-kataloget efter fuld synkronisering (timer, 0 = slået fra)</label>
+                        <input id="tsjHours" type="number" is="emby-input" min="0" max="8760" value="0" />
+                        <div id="tsjNextScan" class="fieldDescription"></div>
+                    </div>
+                    <div class="checkboxContainer">
+                        <label><input id="tsjBest" type="checkbox" /> Vælg højeste HLS-opløsning og derefter højeste bitrate</label>
+                        <div class="fieldDescription">Kræver en Jellyfin-server-URL, som serveren selv kan nå. Har forrang over direkte links. Hvis kvaliteten ikke kan aflæses, bruges normal HLS. Kbps er den annoncerede båndbredde.</div>
+                    </div>
+                    <div>
+                        <button type="button" class="raised" is="emby-button" id="tsjFetchCats">Hent DR-kategorier</button>
+                        <div>Afkryds kategorier, du vil udelukke fra alle DR-kilder. Gem indstillinger. Automatisk oprydning kan fjerne disse titler ved næste fulde synkronisering.</div>
+                        <div id="tsjCats" style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0"></div>
+                        <div id="tsjCatInfo" role="status"></div>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label class="emby-checkbox-label">
@@ -206,7 +221,7 @@
                         <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Nye (runde)</div><strong id="tsjProgressAdded" style="font-size:1.55em;">0</strong></div>
                         <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Fjernet (runde)</div><strong id="tsjProgressRemoved" style="font-size:1.55em;">0</strong></div>
                     </div>
-                    <div id="tsjProgressBatch" style="margin-top:8px;"></div>
+                    <div id="tsjQuality"></div><div id="tsjProgressBatch" style="margin-top:8px;"></div>
                     <div id="tsjProgressNext" style="margin-top:4px; color:#ffb74d;"></div>
                     <div id="tsjProgressMessage" style="margin-top:8px; overflow-wrap:anywhere;"></div>
                     <div id="tsjProgressConnection" style="margin-top:4px; opacity:0.75;"></div>
@@ -363,6 +378,7 @@
                         el("tsjProgressPercent").textContent = Math.floor(percent) + " %";
                         el("tsjProgressBarLabel").textContent = label;
                     }
+                    el("tsjQuality").textContent = get("Quality") ? "Seneste valgte variant · " + get("Quality") : "";
                     el("tsjProgressBatch").textContent = exporting ? "Eksporteret " + fmt(get("ExportedItems")) + " af " + fmt(get("ExportTotal")) + " titler i denne batch." :
                         (batchTotal > 0 ? "Batch: titel " + fmt(get("CurrentItemIndex")) + " · " : "") + "Skrevet i denne batch: " + fmt(get("ExportedItems"));
                     el("tsjProgressMessage").textContent = get("Message");
@@ -496,6 +512,7 @@
                                             "Ugyldige: <strong>" + (src.InvalidCount || 0) + "</strong> | " +
                                             "Fjernet: <strong>" + (src.RemovedCount || 0) + "</strong> | " +
                                             "Sidst synkroniseret: " + lastSync + nextPartial +
+                                        "<br>Bedste variant valgt: " + fmt(src.QualityCount) + " · 1080p eller højere: " + fmt(src.FullHdCount) + " · 720–1079p: " + fmt(src.HdCount) + " · Seneste: " + escapeHtml(src.LastQuality || "–") +
                                         "</div>" +
                                         errorBox +
                                         details +
@@ -524,18 +541,41 @@
                     currentConfig.UseDirectStreamUrls = page.querySelector("#tsjUseDirectStream").checked;
                     currentConfig.RemoveInvalidItems = page.querySelector("#tsjRemoveInvalid").checked;
                     currentConfig.TriggerLibraryScan = page.querySelector("#tsjTriggerScan").checked; currentConfig.AutoResumePartialSync = page.querySelector("#tsjAutoPartialSync").checked; currentConfig.WorkerCount = Math.max(1, Math.min(4, parseInt(el("tsjWorkers").value, 10) || 2));
-                    currentConfig.PartialSyncDelayMinutes = Math.max(1, Math.min(120, parseInt(page.querySelector("#tsjPartialDelayMin").value, 10) || 5)); currentConfig.PartialSyncBatchSize = Math.max(20, Math.min(500, parseInt(page.querySelector("#tsjPartialBatchSize").value, 10) || 120));
+                    currentConfig.PartialSyncDelayMinutes = Math.max(1, Math.min(120, parseInt(page.querySelector("#tsjPartialDelayMin").value, 10) || 5)); currentConfig.PartialSyncBatchSize = Math.max(0, Math.min(500, parseInt(el("tsjPartialBatchSize").value, 10) || 0));
+                    currentConfig.CatalogIntervalHours = Math.max(0, Math.min(8760, parseInt(el("tsjHours").value, 10) || 0));
+                    currentConfig.PreferBestHls = el("tsjBest").checked;
+                    currentConfig.KnownCategories = Array.from(el("tsjCats").querySelectorAll("input"), x => x.value);
+                    currentConfig.ExcludedCategories = excluded();
                     currentConfig.DrtvEmail = page.querySelector("#tsjDrtvEmail").value.trim();
                     currentConfig.DrtvPassword = page.querySelector("#tsjDrtvPassword").value;
                     currentConfig.DrtvAccessToken = page.querySelector("#tsjDrtvAccessToken").value.trim();
                 }
 
+                const excluded = () => Array.from(el("tsjCats").querySelectorAll("input:checked"), x => x.value);
+                function renderCategories(items, selected) {
+                    const paths = currentConfig.Sources.map(x => (x.Url || "").match(/\/kategorier\/([^/?#]+)/i)).filter(Boolean).map(m => m[1].toLowerCase());
+                    const cats = [...new Set(["nyhederogdebat", ...items, ...paths, ...selected])].sort();
+                    el("tsjCats").innerHTML = "";
+                    cats.forEach(name => {
+                        const label = document.createElement("label");
+                        const box = document.createElement("input");
+                        box.type = "checkbox"; box.value = name; box.checked = selected.includes(name);
+                        label.append(box, " " + name); el("tsjCats").appendChild(label);
+                    });
+                }
+                function showNextScan() {
+                    const hours = currentConfig.CatalogIntervalHours;
+                    el("tsjNextScan").textContent = !hours ? "Automatisk katalogscan er slået fra." :
+                        currentConfig.LastFullUtc ? "Næste katalogscan tidligst " + new Date(Date.parse(currentConfig.LastFullUtc) + hours * 3600000).toLocaleString("da-DK") :
+                        "Kør Synkroniser alle nu for at starte intervallet.";
+                }
                 function loadConfig(showLoading = true, statusOnly = false) {
                     if (showLoading) Dashboard.showLoadingMsg();
                     return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                         const previousToken = currentConfig && currentConfig.DrtvAccessToken || "";
                         currentConfig = config || {};
                         currentConfig.Sources = currentConfig.Sources || [];
+                        showNextScan();
                         if (statusOnly) {
                             if (el("tsjDrtvAccessToken").value === previousToken) el("tsjDrtvAccessToken").value = currentConfig.DrtvAccessToken || "";
                             updateLoginSummary();
@@ -548,7 +588,10 @@
                         page.querySelector("#tsjUseDirectStream").checked = currentConfig.UseDirectStreamUrls !== false;
                         page.querySelector("#tsjRemoveInvalid").checked = currentConfig.RemoveInvalidItems !== false;
                         page.querySelector("#tsjTriggerScan").checked = currentConfig.TriggerLibraryScan !== false; page.querySelector("#tsjAutoPartialSync").checked = currentConfig.AutoResumePartialSync !== false; el("tsjWorkers").value = currentConfig.WorkerCount || 2;
-                        page.querySelector("#tsjPartialDelayMin").value = currentConfig.PartialSyncDelayMinutes || 5; page.querySelector("#tsjPartialBatchSize").value = currentConfig.PartialSyncBatchSize || 120;
+                        page.querySelector("#tsjPartialDelayMin").value = currentConfig.PartialSyncDelayMinutes || 5; page.querySelector("#tsjPartialBatchSize").value = currentConfig.PartialSyncBatchSize ?? 120;
+                        el("tsjBest").checked = currentConfig.PreferBestHls !== false;
+                        el("tsjHours").value = currentConfig.CatalogIntervalHours || 0;
+                        renderCategories(currentConfig.KnownCategories || [], currentConfig.ExcludedCategories || []);
                         page.querySelector("#tsjDrtvEmail").value = currentConfig.DrtvEmail || "";
                         page.querySelector("#tsjDrtvPassword").value = currentConfig.DrtvPassword || "";
                         page.querySelector("#tsjDrtvAccessToken").value = currentConfig.DrtvAccessToken || "";
@@ -563,6 +606,7 @@
 
                 function saveConfig(message, silent) {
                     collectFormIntoConfig();
+                    showNextScan();
                     if (!silent) {
                         Dashboard.showLoadingMsg();
                     }
@@ -617,6 +661,14 @@
                 function bindEvents() {
                     if (initialized) return;
                     initialized = true;
+                    el("tsjFetchCats").addEventListener("click", async () => {
+                        el("tsjCatInfo").textContent = "Henter kategorier...";
+                        try {
+                            const list = await ApiClient.ajax({type:"GET", url:ApiClient.getUrl("TinyOnlineSource/Categories"), dataType:"json"});
+                            if (list.length) renderCategories(list, excluded());
+                            el("tsjCatInfo").textContent = list.length ? list.length + " kategorier fundet hos DR." : "DR returnerede ingen kategorilinks.";
+                        } catch { el("tsjCatInfo").textContent = "Kunne ikke hente DR-kategorier."; }
+                    });
 
                     page.querySelector("#tsjSettingsForm").addEventListener("submit", function (e) {
                         e.preventDefault();
@@ -759,8 +811,17 @@
                             const id = deleteBtn.getAttribute("data-id");
                             const src = currentConfig.Sources.find(function (s) { return s.Id === id; });
                             if (!src) return;
-                            currentConfig.Sources = currentConfig.Sources.filter(function (s) { return s.Id !== id; });
-                            saveConfig("Kilden '" + src.Name + "' er fjernet fra listen.", false);
+                            if (!window.confirm("Fjern kilden " + src.Name + "? Du vælger bagefter, om filerne skal slettes.")) return;
+                            const cleanup = window.confirm("ADVARSEL: OK sletter også registrerede titler og tilhørende filer fra disken. Delte stier bevares. Annuller fjerner kun kilden og bevarer filerne.");
+                            if (cleanup && !window.confirm("Slet filerne permanent for " + src.Name + "? Annuller afbryder hele handlingen.")) return;
+                            deleteBtn.disabled = true;
+                            ApiClient.ajax({ type: "POST", url: ApiClient.getUrl("TinyOnlineSource/Remove/" + encodeURIComponent(id), {cleanup: cleanup}), dataType: "json" })
+                                .then(async res => {
+                                    if (prop(res, "Success", false) && editing?.id === id) openEditor(null);
+                                    await loadConfig(false, true);
+                                    setStatus(prop(res, "Message", ""), !prop(res, "Success", false));
+                                }).catch(() => setStatus("Kunne ikke bekræfte fjernelse. Opdater status.", true))
+                                .finally(() => { deleteBtn.disabled = false; });
                         }
                     });
                 }

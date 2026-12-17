@@ -51,6 +51,8 @@ public sealed record ScrapeProgressUpdate(
 
 public class MediaItemInfo
 {
+    public int Height { get; set; }
+    public long Kbps { get; set; }
     public bool? IsNews { get; set; }
 
     public MediaItemKind Kind { get; set; } = MediaItemKind.Movie;

@@ -18,6 +18,7 @@ public class TinyOnlineSourceSyncTask : IScheduledTask
     {
         _libraryManager = libraryManager;
         _logger = logger;
+        SyncService.StartIntervalTimer(libraryManager, logger);
     }
 
     public string Name => "Synkroniser TinyOnlineSourceJelly";

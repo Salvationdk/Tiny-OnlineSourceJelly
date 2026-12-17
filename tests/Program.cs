@@ -94,6 +94,31 @@ try
     Assert(File.Exists(uncertain), "Temporary error should preserve old title");
     Assert(!File.Exists(expired), "Confirmed unavailable title should be removed");
     Assert(Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Length == 44, "Wrong final export count");
+    config.PartialSyncBatchSize = 0;
+    var unlimited = await adapter.ScrapeItemsAsync(new SourceEntry { Url = source.Url }, http, default);
+    Assert(!unlimited.IsPartial && unlimited.ValidItems.Count == 43, "Zero batch did not process full list");
+    config.ExcludedCategories.Add("nyhederogdebat");
+    var filtered = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, default);
+    Assert(filtered.ValidItems.Count == 2 && filtered.ValidItems.All(x => x.ItemId != "81"), "Excluded DR title");
+    Assert(DrtvAdapter.Categories("/drtv/kategorier/film /kategorier/debat").Count() == 2, "Category discovery");
+    var best = BestHls.Parse(new Uri("https://media.dr.dk/a/master.m3u8"), """
+        #EXTM3U
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="da",URI="sound.m3u8"
+        #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="da",URI="../sub.m3u8"
+        #EXT-X-STREAM-INF:BANDWIDTH=420000,RESOLUTION=640x360
+        low.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=2263000,RESOLUTION=1920x1080,AUDIO="audio",SUBTITLES="sub"
+        high.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=1900000,RESOLUTION=1920x1080
+        mid.m3u8
+        """, adapter.IsAllowedStreamHost);
+    Assert(best is {Height:1080, Kbps:2263} && !best.Playlist.Contains("low.m3u8") &&
+        best.Playlist.Contains("https://media.dr.dk/a/high.m3u8") && best.Playlist.Contains("https://media.dr.dk/a/sound.m3u8")
+        && best.Playlist.Contains("https://media.dr.dk/sub.m3u8"), "HLS quality or audio/subtitle loss");
+    var shared = new SourceEntry {Name = "Shared"};
+    await LibraryExporter.SyncSourceAsync(root, "", shared, new() {Item("1")}, true, false, true, http, default);
+    await Export(new(), false);
+    Assert(Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Length == 1, "Deleted shared title");
     Console.WriteLine("PASS: checkpoint, three batches, confirmed expiry, transient protection, user-file safety");
 }
 finally { Directory.Delete(root, true); }

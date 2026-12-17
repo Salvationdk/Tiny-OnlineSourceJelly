@@ -24,6 +24,12 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public int PartialSyncDelayMinutes { get; set; } = 5;
 
+    public bool PreferBestHls { get; set; } = true;
+    public int CatalogIntervalHours { get; set; }
+    public string LastFullUtc { get; set; } = "";
+    public List<string> KnownCategories { get; set; } = new();
+    public List<string> ExcludedCategories { get; set; } = new();
+
     public int PartialSyncBatchSize { get; set; } = 120;
 
     public string DrtvEmail { get; set; } = string.Empty;
@@ -76,6 +82,10 @@ public class SourceEntry
 
     public bool SyncHadUncertainErrors { get; set; }
 
+    public int HdCount { get; set; }
+    public int FullHdCount { get; set; }
+    public int QualityCount { get; set; }
+    public string LastQuality { get; set; } = "";
     public int ValidCount { get; set; }
 
     public int AddedCount { get; set; }
