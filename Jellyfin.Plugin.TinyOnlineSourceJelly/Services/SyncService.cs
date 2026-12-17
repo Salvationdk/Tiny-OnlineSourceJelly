@@ -30,7 +30,7 @@ public static class SyncService
     private static readonly HttpClient SharedHttp = new HttpClient(new HttpClientHandler
     {
         AllowAutoRedirect = true,
-        MaxRedirects = 5,
+        MaxAutomaticRedirections = 5,
     })
     {
         Timeout = TimeSpan.FromSeconds(25),
