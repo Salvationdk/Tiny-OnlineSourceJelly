@@ -36,6 +36,8 @@ try
     var expired = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[45]"));
     var category = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, default);
     Assert(category.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] { "81", "82", "83" }), "Category discovery failed");
+    var throttled = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/slow" }, http, default);
+    Assert(throttled.IsPartial && throttled.RecommendedRetryDelay == TimeSpan.FromSeconds(80), "DR retry interval ignored");
     var all = new HashSet<string>();
     for (int round = 0; round < 3; round++)
     {
@@ -45,6 +47,12 @@ try
         Assert(snapshots.Any(p => p.CatalogFound == 45 && p.CatalogTotalKnown), "Catalog count not reported");
         Assert(snapshots.Last().CatalogProcessed == Math.Min((round + 1) * 20, 45), "Cumulative progress did not advance");
         Assert(snapshots.Last().CatalogValid == (round < 2 ? (round + 1) * 20 : 43), "Verified count incorrect");
+        if (round < 2)
+        {
+            Assert(batch.RecommendedRetryDelay == TimeSpan.FromSeconds(round == 0 ? 5 : 2), "Wrong normal batch pause");
+            Assert(string.IsNullOrEmpty(batch.ErrorMessage), "Normal batch flagged as failure");
+            config.BatchPauseSeconds = 2;
+        }
         Assert(batch.IsPartial == (round < 2), "Unexpected partial state");
         foreach (var item in batch.ValidItems) Assert(all.Add(item.ItemId), "Repeated item " + item.ItemId);
         var exported = new List<int>();
@@ -78,6 +86,12 @@ sealed class MockDr : HttpMessageHandler
         string json;
         var status = HttpStatusCode.OK;
         var query = Uri.UnescapeDataString(request.RequestUri.Query);
+        if (query.Contains("path=/liste/slow&"))
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(80));
+            return Task.FromResult(response);
+        }
         if (path.EndsWith("/page") && query.Contains("path=/kategorier/f&"))
             json = """{"sections":[{"entries":[{"list":{"id":"abc","items":[{"item":{"id":81,"type":"movie"}}],"paging":{"page":1,"totalPages":2}}},{"link":{"path":"/drtv/liste/film"}}]}]}""";
         else if (path.EndsWith("/page") && query.Contains("path=/liste/film&"))

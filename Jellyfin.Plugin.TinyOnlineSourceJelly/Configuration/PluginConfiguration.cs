@@ -20,6 +20,8 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool AutoResumePartialSync { get; set; } = true;
 
+    public int BatchPauseSeconds { get; set; } = 5;
+
     public int PartialSyncDelayMinutes { get; set; } = 5;
 
     public int PartialSyncBatchSize { get; set; } = 120;

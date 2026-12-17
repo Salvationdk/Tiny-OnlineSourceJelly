@@ -209,7 +209,7 @@ public static class SyncService
 
     private static void SchedulePartialSync(string? sourceId, TimeSpan delay, ILogger? logger)
     {
-        var safeDelay = delay < TimeSpan.FromSeconds(15) ? TimeSpan.FromSeconds(15) : delay;
+        var safeDelay = delay < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : delay;
         var runAtUtc = DateTime.UtcNow.Add(safeDelay);
 
         lock (TimerLock)
@@ -560,11 +560,8 @@ public static class SyncService
                     {
                         var delay = scraped.RecommendedRetryDelay
                             ?? TimeSpan.FromMinutes(Math.Clamp(config.PartialSyncDelayMinutes > 0 ? config.PartialSyncDelayMinutes : 5, 1, 120));
-                        var nextUtc = DateTime.UtcNow.Add(delay);
-                        source.NextPartialSyncUtc = nextUtc.ToString("yyyy-MM-dd HH:mm 'UTC'");
-                        source.LastError = string.IsNullOrWhiteSpace(scraped.ErrorMessage)
-                            ? $"Delvis sync gemt; fortsætter automatisk {source.NextPartialSyncUtc}."
-                            : scraped.ErrorMessage;
+                        if (!string.IsNullOrWhiteSpace(scraped.ErrorMessage))
+                            source.LastError = scraped.ErrorMessage;
                         partialSourceIds.Add(source.Id);
                         if (!partialDelay.HasValue || delay > partialDelay.Value)
                         {
@@ -618,10 +615,14 @@ public static class SyncService
             {
                 var nextId = partialSourceIds.Count == 1 ? partialSourceIds[0] : "__pending__";
                 SchedulePartialSync(nextId, partialDelay!.Value, logger);
+                var scheduled = GetProgress().NextPartialSyncUtc;
+                foreach (var target in targets.Where(t => partialSourceIds.Contains(t.Id)))
+                    target.NextPartialSyncUtc = scheduled;
+                plugin.SaveConfiguration();
             }
 
             var nextRunUtcText = hasPartial
-                ? DateTime.UtcNow.Add(partialDelay!.Value).ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+                ? GetProgress().NextPartialSyncUtc
                 : string.Empty;
 
             result.Success = !hadAbort;

@@ -297,8 +297,11 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             if (processedInRound >= roundBudget)
             {
                 result.IsPartial = true;
-                result.RecommendedRetryDelay = defaultDelay;
-                result.ErrorMessage = $"Batch-grænse ({roundBudget} titler pr. runde) nået; partial sync fortsætter automatisk ({result.ValidItems.Count}/{effectiveTotal} i denne runde).";
+                var pause = cfg?.BatchPauseSeconds ?? 5;
+                result.RecommendedRetryDelay = discoveryOutcome.RateLimited
+                    ? discoveryOutcome.RetryAfter ?? defaultDelay
+                    : TimeSpan.FromSeconds(Math.Clamp(pause, 1, 120));
+                result.ErrorMessage = discoveryOutcome.RateLimited ? discoveryOutcome.Error ?? "DR begrænser opslag." : string.Empty;
                 Report(new ScrapeProgressUpdate("Partial sync klar til næste runde", processedInRound, roundBudget, string.Empty, result.ValidItems.Count, result.InvalidDetails.Count));
                 SaveCheckpoint();
                 return result;
