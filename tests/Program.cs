@@ -34,6 +34,8 @@ try
     File.WriteAllText(Path.Combine(Path.GetDirectoryName(stale)!, "manual.mp4"), "keep");
     var uncertain = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[44]"));
     var expired = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[45]"));
+    var category = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, default);
+    Assert(category.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] { "81", "82", "83" }), "Category discovery failed");
     var all = new HashSet<string>();
     for (int round = 0; round < 3; round++)
     {
@@ -75,7 +77,14 @@ sealed class MockDr : HttpMessageHandler
         var path = request.RequestUri!.AbsolutePath;
         string json;
         var status = HttpStatusCode.OK;
-        if (path.EndsWith("/page"))
+        var query = Uri.UnescapeDataString(request.RequestUri.Query);
+        if (path.EndsWith("/page") && query.Contains("path=/kategorier/f&"))
+            json = """{"sections":[{"entries":[{"list":{"id":"abc","items":[{"item":{"id":81,"type":"movie"}}],"paging":{"page":1,"totalPages":2}}},{"link":{"path":"/drtv/liste/film"}}]}]}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/film&"))
+            json = """{"items":[{"id":"81","type":"movie"},{"itemId":"82","itemType":"program"}]}""";
+        else if (path.EndsWith("/lists/abc") && query.Contains("page=2&"))
+            json = """{"items":[{"item":{"id":"83","type":"movie"}}]}""";
+        else if (path.EndsWith("/page"))
         {
             CatalogCalls++;
             json = JsonSerializer.Serialize(new { list = new { id = "test", items = Enumerable.Range(1,45).Select(i => new { id = i.ToString(), type = "movie" }) } });

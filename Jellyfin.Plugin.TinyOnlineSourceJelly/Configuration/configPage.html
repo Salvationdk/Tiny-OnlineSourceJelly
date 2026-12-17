@@ -143,12 +143,12 @@
                 <h3>Tilføj ny lovlig kilde</h3>
                 <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
                     <div class="inputContainer" style="margin:0;">
-                        <label class="inputLabel inputLabelUnfocused" for="tsjNewName">Navn (gemmes som studio)</label>
-                        <input id="tsjNewName" type="text" is="emby-input" placeholder="DR Dokumentar" />
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewName">Navn (valgfrit)</label>
+                        <input id="tsjNewName" type="text" is="emby-input" placeholder="Udfyldes fra linket" />
                     </div>
                     <div class="inputContainer" style="margin:0;">
                         <label class="inputLabel inputLabelUnfocused" for="tsjNewUrl">Link eller ID</label>
-                        <input id="tsjNewUrl" type="text" is="emby-input" placeholder="https://www.dr.dk/drtv/kategorier/dokumentar" />
+                        <input id="tsjNewUrl" type="text" is="emby-input" placeholder="https://www.dr.dk/drtv/kategorier/f" />
                     </div>
                     <div class="inputContainer" style="margin:0;">
                         <label class="inputLabel inputLabelUnfocused" for="tsjNewProvider">Adapter</label>
@@ -171,7 +171,7 @@
                     </div>
                     <div>
                         <button id="tsjAddSourceBtn" is="emby-button" type="button" class="raised button-submit">
-                            <span>Tilføj kilde</span>
+                            <span>Tilføj og synkroniser</span>
                         </button>
                     </div>
                 </div>
@@ -602,17 +602,24 @@
                     });
 
                     page.querySelector("#tsjAddSourceBtn").addEventListener("click", function () {
-                        const name = page.querySelector("#tsjNewName").value.trim();
+                        let name = page.querySelector("#tsjNewName").value.trim();
                         const url = page.querySelector("#tsjNewUrl").value.trim();
                         const provider = page.querySelector("#tsjNewProvider").value;
                         const contentFilter = page.querySelector("#tsjNewContentType").value || "auto";
                         const rawMax = parseInt(page.querySelector("#tsjNewMax").value, 10); const maxItems = isNaN(rawMax) ? 0 : Math.max(0, Math.min(2147483647, rawMax));
 
-                        if (!name || !url) {
-                            setStatus("Udfyld både navn og link/ID før du tilføjer en kilde.", true);
+                        if (!url) {
+                            setStatus("Indsæt et DR TV-link eller et ID.", true);
                             return;
                         }
 
+                        if (!name) name = "DR TV " + (url.split(/[?#]/)[0].replace(/\/+$/, "").split("/").pop() || "Katalog").replace(/-/g," ");
+                        const existing = currentConfig.Sources.find(s => s.Url === url && (s.ContentFilter || "auto") === contentFilter);
+                        if (existing) {
+                            if (existing.Enabled) triggerSync(existing.Id);
+                            else setStatus("Kilden er på pause. Aktivér den først.", true);
+                            return;
+                        }
                         const newId = (window.crypto && window.crypto.randomUUID)
                             ? window.crypto.randomUUID().replace(/-/g, "")
                             : String(Date.now());
@@ -636,7 +643,10 @@
 
                         page.querySelector("#tsjNewName").value = "";
                         page.querySelector("#tsjNewUrl").value = "";
-                        saveConfig("Kilden '" + name + "' er tilføjet og gemt.", false);
+                        saveConfig("Kilden '" + name + "' er tilføjet og gemt.", false).then(() => triggerSync(newId)).catch(() => {
+                            currentConfig.Sources = currentConfig.Sources.filter(s => s.Id !== newId);
+                            el("tsjNewUrl").value = url;
+                        });
                     });
 
                     page.querySelector("#tsjSourcesList").addEventListener("click", function (e) {

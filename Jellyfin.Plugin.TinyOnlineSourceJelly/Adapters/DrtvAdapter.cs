@@ -196,7 +196,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
         result.CycleKey = JsonSerializer.Serialize(new
         {
-            source.Url, source.ContentFilter, source.MaxItems, source.Provider, source.Name,
+            CatalogVersion = 2, source.Url, source.ContentFilter, source.MaxItems, source.Provider, source.Name,
             OutputDirectory = cfg?.OutputDirectory, ServerBaseUrl = cfg?.ServerBaseUrl,
             UseDirectStreamUrls = cfg?.UseDirectStreamUrls, SeparateMoviesAndSeriesFolders = cfg?.SeparateMoviesAndSeriesFolders,
         });
@@ -273,7 +273,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 return result;
             }
 
-            var emptyMsg = $"Fandt ingen matchende DR TV-titler ({contentFilter}) ud fra: {source.Url}";
+            var emptyMsg = discoveryOutcome.Error ?? $"Fandt ingen matchende DR TV-titler ({contentFilter}) ud fra: {source.Url}";
             result.HasUncertainErrors = true;
             result.InvalidDetails.Add(emptyMsg);
             result.ErrorMessage = emptyMsg;
@@ -1418,7 +1418,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 return;
             }
 
-            if (seenIds.Add(id))
+            if (items.Count < maxItems && seenIds.Add(id))
             {
                 items.Add(new DiscoveredItem(id, kind, parentSeries, seasonNumber, episodeNumber));
                 onDiscovery?.Invoke("Indekserer katalog...", items.Count);
@@ -1465,39 +1465,89 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             return new DiscoveryOutcome(items, true, rlEx.RetryAfter, rlEx.Message);
         }
 
+        var listIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pagePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { pagePath };
+        var links = new Queue<string>();
+        var isCollection = pagePath.StartsWith("/kategorier/", StringComparison.OrdinalIgnoreCase)
+            || pagePath.StartsWith("/liste/", StringComparison.OrdinalIgnoreCase);
+        string shape = "";
+        void Walk(JsonElement node, List<ContainerRef> containers, string slot, bool follow)
+        {
+            if (node.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var child in node.EnumerateArray()) Walk(child, containers, slot, follow);
+                return;
+            }
+            if (node.ValueKind != JsonValueKind.Object) return;
+            var kind = (GetString(node, "type") ?? GetString(node, "itemType") ?? "").ToLowerInvariant();
+            var id = GetString(node, "id") ?? GetString(node, "itemId");
+            if (id != null && SafeItemIdRegex.IsMatch(id) &&
+                kind is "movie" or "film" or "program" or "programme" or "episode" or "series" or "show" or "season")
+            {
+                ClassifyItem(node, contentFilter, null, null, AddPlayable, containers);
+                return;
+            }
+            var listId = GetString(node, "listId") ?? ((slot is "list" or "lists" || kind == "list" || node.TryGetProperty("paging", out _)) ? id : null);
+            if (listId != null && listIds.Add(listId))
+            {
+                if (GetString(node, "id") == listId)
+                    CollectListItems(node, contentFilter, AddPlayable, containers, pendingLists);
+                else pendingLists.Add(new PendingList(listId, 1, 1));
+            }
+            if (follow && isCollection)
+            {
+                var path = GetString(node, "path") ?? GetString(node, "href") ?? GetString(node, "url") ?? GetString(node, "link");
+                if (path != null && Uri.TryCreate(new Uri("https://www.dr.dk/"), path, out var u)
+                    && u.Host is "www.dr.dk" or "dr.dk")
+                {
+                    var next = NormalizeDrPagePath(u);
+                    if (Regex.IsMatch(next, @"^/(liste|serie|saeson|se|program)/", RegexOptions.IgnoreCase)
+                        && pagePaths.Add(next)) links.Enqueue(next);
+                }
+            }
+            foreach (var field in node.EnumerateObject())
+            {
+                if (field.Name is "navigation" or "menu" or "footer" or "recommendations" or "related" or "images" or "paging") continue;
+                Walk(field.Value, containers, field.Name, follow);
+            }
+        }
+
         using (var doc = JsonDocument.Parse(pageJson))
         {
             var root = doc.RootElement;
-            if (root.TryGetProperty("item", out var pageItem) && pageItem.ValueKind == JsonValueKind.Object)
+            shape = root.ValueKind == JsonValueKind.Object
+                ? string.Join(", ", root.EnumerateObject().Take(12).Select(f => f.Name)) : root.ValueKind.ToString();
+            Walk(root, containerQueue, "root", true);
+        }
+        if (isCollection && items.Count == 0 && containerQueue.Count == 0 && pendingLists.Count == 0 && links.Count == 0)
+        {
+            // Public, server-rendered category links are useful when the page API omits rows.
+            rateLimitError = "Kun offentlige sidelinks kunne læses. Oprydning er udsat.";
+            try
             {
-                ClassifyItem(pageItem, contentFilter, null, null, AddPlayable, containerQueue);
-            }
-
-            if (root.TryGetProperty("list", out var rootList) && rootList.ValueKind == JsonValueKind.Object)
-            {
-                CollectListItems(rootList, contentFilter, AddPlayable, containerQueue, pendingLists);
-            }
-
-            if (root.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var entry in entries.EnumerateArray())
+                var html = await SendGetStringAsync("https://www.dr.dk/drtv" + pagePath, http, cancellationToken).ConfigureAwait(false);
+                foreach (Match match in Regex.Matches(html, """(?i)href\s*=\s*["'](?:https://www\.dr\.dk)?/drtv(/(?:liste|serie|saeson|se|program)/[^"'?#\s<>]+)""", RegexOptions.None, TimeSpan.FromSeconds(2)))
                 {
-                    if (entry.ValueKind != JsonValueKind.Object)
-                    {
-                        continue;
-                    }
-
-                    if (entry.TryGetProperty("item", out var entryItem) && entryItem.ValueKind == JsonValueKind.Object)
-                    {
-                        ClassifyItem(entryItem, contentFilter, null, null, AddPlayable, containerQueue);
-                    }
-
-                    if (entry.TryGetProperty("list", out var listObj) && listObj.ValueKind == JsonValueKind.Object)
-                    {
-                        CollectListItems(listObj, contentFilter, AddPlayable, containerQueue, pendingLists);
-                    }
+                    var path = WebUtility.HtmlDecode(match.Groups[1].Value).TrimEnd('/');
+                    if (pagePaths.Add(path)) links.Enqueue(path);
                 }
+                if (links.Count == 0) rateLimitError = $"Ingen genkendte titler på {pagePath}. API-felter: {shape}. Ingen programlinks i HTML.";
             }
+            catch (SourceRateLimitException ex) { RecordRateLimit(ex); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { rateLimitError = $"API-felter: {shape}. Sidelinks: {ex.Message}"; }
+        }
+        while (links.Count > 0 && items.Count < maxItems && !rateLimited)
+        {
+            var next = links.Dequeue();
+            onDiscovery?.Invoke($"Henter {next}", items.Count);
+            try
+            {
+                var childUrl = pageUrl.Replace("path=" + Uri.EscapeDataString(pagePath) + "&", "path=" + Uri.EscapeDataString(next) + "&");
+                using var child = JsonDocument.Parse(await SendGetStringAsync(childUrl, http, cancellationToken).ConfigureAwait(false));
+                Walk(child.RootElement, containerQueue, "root", next.StartsWith("/liste/"));
+            }
+            catch (SourceRateLimitException ex) { RecordRateLimit(ex); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { rateLimitError = $"{next}: {ex.Message}"; }
         }
 
         foreach (var container in containerQueue)
@@ -1525,8 +1575,9 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var pending in pendingLists)
+        for (int listIndex = 0; listIndex < pendingLists.Count; listIndex++)
         {
+            var pending = pendingLists[listIndex];
             if (items.Count >= maxItems || budget.ListCalls >= MaxListCallsPerRun || rateLimited)
             {
                 break;
@@ -1542,13 +1593,17 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 {
                     var extraContainers = new List<ContainerRef>();
                     using var doc = JsonDocument.Parse(await SendGetStringAsync(listUrl, http, cancellationToken).ConfigureAwait(false));
-                    if (doc.RootElement.TryGetProperty("items", out var itemsProp) && itemsProp.ValueKind == JsonValueKind.Array)
+                    var before = items.Count + visitedContainers.Count;
+                    Walk(doc.RootElement, extraContainers, "root", false);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("paging", out var paging)
+                        && paging.ValueKind == JsonValueKind.Object)
                     {
-                        foreach (var item in itemsProp.EnumerateArray())
-                        {
-                            ClassifyItem(item, contentFilter, null, null, AddPlayable, extraContainers);
-                        }
+                        var last = ExtractPositiveInt(paging, "totalPages") ?? ExtractPositiveInt(paging, "total") ?? 1;
+                        if (last > pending.TotalPages) pending = pending with { TotalPages = last };
                     }
+                    if (before == items.Count + visitedContainers.Count && extraContainers.Count == 0 &&
+                        doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("items", out var empty)
+                        && empty.ValueKind == JsonValueKind.Array && empty.GetArrayLength() == 0) break;
 
                     foreach (var container in extraContainers)
                     {
@@ -1586,6 +1641,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
         }
 
+        if (items.Count == 0 && !rateLimited && rateLimitError == null)
+            rateLimitError = $"Ingen genkendte titler på {pagePath}. Felter: {shape}. Lister: {listIds.Count}, sider: {pagePaths.Count}, serieopslag: {visitedContainers.Count}.";
         return new DiscoveryOutcome(items, rateLimited, retryAfter, rateLimitError);
     }
 
@@ -1620,14 +1677,14 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             return;
         }
 
-        var id = GetString(item, "id");
-        var type = (GetString(item, "type") ?? string.Empty).ToLowerInvariant();
+        var id = GetString(item, "id") ?? GetString(item, "itemId");
+        var type = (GetString(item, "type") ?? GetString(item, "itemType") ?? string.Empty).ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(id) || !SafeItemIdRegex.IsMatch(id))
         {
             return;
         }
 
-        if (type is "program" or "movie")
+        if (type is "program" or "movie" or "film" or "programme")
         {
             addPlayable(id, MediaItemKind.Movie, null, null, null);
         }
@@ -1680,17 +1737,19 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var totalPages = 1;
         if (listObj.TryGetProperty("paging", out var pagingProp) && pagingProp.ValueKind == JsonValueKind.Object)
         {
-            if (pagingProp.TryGetProperty("page", out var pVal) && pVal.TryGetInt32(out var pNum) && pNum >= 1)
+            if (pagingProp.TryGetProperty("page", out var pVal) && pVal.ValueKind == JsonValueKind.Number && pVal.TryGetInt32(out var pNum) && pNum >= 1)
             {
                 page = pNum;
             }
 
-            if (pagingProp.TryGetProperty("total", out var tVal) && tVal.TryGetInt32(out var tNum) && tNum >= 1)
+            if (pagingProp.TryGetProperty("total", out var tVal) && tVal.ValueKind == JsonValueKind.Number && tVal.TryGetInt32(out var tNum) && tNum >= 1)
             {
                 totalPages = tNum;
             }
         }
 
+        if (pagingProp.ValueKind == JsonValueKind.Object)
+                totalPages = ExtractPositiveInt(pagingProp, "totalPages") ?? ExtractPositiveInt(pagingProp, "total") ?? totalPages;
         var maxTargetPage = totalPages;
         if (!hadItems)
         {
@@ -1735,7 +1794,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
 
             var type = (GetString(root, "type") ?? string.Empty).ToLowerInvariant();
-            if (type is "program" or "movie")
+            if (type is "program" or "movie" or "film" or "programme")
             {
                 addPlayable(GetString(root, "id"), MediaItemKind.Movie, null, null, null);
                 return;
@@ -2130,7 +2189,9 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
     private static string? GetString(JsonElement obj, string propName)
     {
-        if (obj.TryGetProperty(propName, out var prop) && prop.ValueKind == JsonValueKind.String)
+        if (obj.ValueKind != JsonValueKind.Object) return null;
+        if (obj.TryGetProperty(propName, out var prop) && prop.ValueKind == JsonValueKind.Number && propName.EndsWith("id", StringComparison.OrdinalIgnoreCase)) return prop.GetRawText();
+        if (prop.ValueKind == JsonValueKind.String)
         {
             return prop.GetString();
         }
