@@ -10,6 +10,9 @@ static void Assert(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
 }
+// The Jellyfin page loader may interpret JavaScript interpolation as localization.
+var configPage = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "configPage.html"));
+Assert(!configPage.Contains("$" + "{", StringComparison.Ordinal), "Avoid localization tokens inside the plugin page");
 var root = Path.Combine(Path.GetTempPath(), "tiny-tests-" + Guid.NewGuid());
 Directory.CreateDirectory(root);
 try
