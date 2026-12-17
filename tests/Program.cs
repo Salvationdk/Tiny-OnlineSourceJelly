@@ -36,6 +36,13 @@ try
     var expired = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[45]"));
     var category = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, default);
     Assert(category.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] { "81", "82", "83" }), "Category discovery failed");
+    Assert(fake.Peak == 2, "Expected two concurrent workers");
+    config.WorkerCount = 1;
+    fake.Peak = 0;
+    await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, default);
+    Assert(fake.Peak == 1, "Single-worker setting ignored");
+    config.WorkerCount = 4;
+    fake.Peak = 0;
     var throttled = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/slow" }, http, default);
     Assert(throttled.IsPartial && throttled.RecommendedRetryDelay == TimeSpan.FromSeconds(80), "DR retry interval ignored");
     var all = new HashSet<string>();
@@ -49,9 +56,8 @@ try
         Assert(snapshots.Last().CatalogValid == (round < 2 ? (round + 1) * 20 : 43), "Verified count incorrect");
         if (round < 2)
         {
-            Assert(batch.RecommendedRetryDelay == TimeSpan.FromSeconds(round == 0 ? 5 : 2), "Wrong normal batch pause");
+            Assert(batch.RecommendedRetryDelay == TimeSpan.Zero, "Wrong normal batch pause");
             Assert(string.IsNullOrEmpty(batch.ErrorMessage), "Normal batch flagged as failure");
-            config.BatchPauseSeconds = 2;
         }
         Assert(batch.IsPartial == (round < 2), "Unexpected partial state");
         foreach (var item in batch.ValidItems) Assert(all.Add(item.ItemId), "Repeated item " + item.ItemId);
@@ -66,6 +72,7 @@ try
         source.SyncProtectedKeys = batch.ProtectedKeys;
         source.SyncHadUncertainErrors = batch.HasUncertainErrors;
     }
+    Assert(fake.Peak == 4, "Expected four concurrent workers");
     Assert(all.Count == 43, "Expected 43 playable titles");
     Assert(fake.CatalogCalls == 1, "Catalog should be reused between batches");
     Assert(!File.Exists(stale), "Removed title not cleaned up");
@@ -80,7 +87,9 @@ finally { Directory.Delete(root, true); }
 sealed class MockDr : HttpMessageHandler
 {
     public int CatalogCalls { get; private set; }
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    public int Peak;
+    private int active;
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
         var path = request.RequestUri!.AbsolutePath;
         string json;
@@ -90,7 +99,7 @@ sealed class MockDr : HttpMessageHandler
         {
             var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
             response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(80));
-            return Task.FromResult(response);
+            return response;
         }
         if (path.EndsWith("/page") && query.Contains("path=/kategorier/f&"))
             json = """{"sections":[{"entries":[{"list":{"id":"abc","items":[{"item":{"id":81,"type":"movie"}}],"paging":{"page":1,"totalPages":2}}},{"link":{"path":"/drtv/liste/film"}}]}]}""";
@@ -114,6 +123,12 @@ sealed class MockDr : HttpMessageHandler
             var id = path.Split('/').Last();
             json = JsonSerializer.Serialize(new { id, type = "movie", title = "Film " + id });
         }
-        return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+        if (path.EndsWith("/videos"))
+        {
+            lock (this) { active++; Peak = Math.Max(Peak, active); }
+            try { await Task.Delay(20, token); }
+            finally { lock (this) active--; }
+        }
+        return new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
     }
 }

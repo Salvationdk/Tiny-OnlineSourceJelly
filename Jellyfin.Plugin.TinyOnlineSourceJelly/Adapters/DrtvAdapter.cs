@@ -254,7 +254,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         void Report(ScrapeProgressUpdate update) => onProgress?.Invoke(update with
         {
             CatalogFound = discovered.Count,
-            CatalogProcessed = discovered.Count(x => processed.Contains(x.Id)),
+            CatalogProcessed = Math.Min(processed.Count, discovered.Count),
             CatalogValid = validKeys.Count,
             CatalogTotalKnown = catalogKnown,
         });
@@ -287,6 +287,24 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var roundBudget = autoResume ? Math.Min(effectiveTotal, batchSize) : effectiveTotal;
         var processedInRound = 0;
 
+        var workers = Math.Clamp(cfg?.WorkerCount ?? 2, 1, 4);
+        var seriesByWorker = Enumerable.Range(0, workers).Select(_ => new Dictionary<string, SeriesMeta?>(seriesCache, StringComparer.OrdinalIgnoreCase)).ToArray();
+        var seasonsByWorker = Enumerable.Range(0, workers).Select(_ => new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase)).ToArray();
+        async Task<(MediaItemInfo? Item, StreamResolution? Stream, Exception? Error)> CheckAsync(DiscoveredItem candidate, int slot)
+        {
+            try
+            {
+                var metadata = await FetchItemMetadataAsync(candidate, seriesByWorker[slot], seasonsByWorker[slot], http, cancellationToken).ConfigureAwait(false);
+                if (metadata == null || !MatchesContentFilter(metadata.Kind, contentFilter)) return (metadata, null, null);
+                var resolved = await ResolveStreamAsync(candidate.Id, http, cancellationToken).ConfigureAwait(false);
+                return (metadata, resolved, null);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                return (null, null, ex is OperationCanceledException ? new SourceRateLimitException("DR-opslag fik timeout", defaultDelay, ex) : ex);
+            }
+        }
+        (MediaItemInfo? Item, StreamResolution? Stream, Exception? Error)[] group = [];
         foreach (var entry in queue)
         {
             if (targetLimit > 0 && validKeys.Count >= targetLimit)
@@ -297,17 +315,24 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             if (processedInRound >= roundBudget)
             {
                 result.IsPartial = true;
-                var pause = cfg?.BatchPauseSeconds ?? 5;
                 result.RecommendedRetryDelay = discoveryOutcome.RateLimited
                     ? discoveryOutcome.RetryAfter ?? defaultDelay
-                    : TimeSpan.FromSeconds(Math.Clamp(pause, 1, 120));
+                    : TimeSpan.Zero;
                 result.ErrorMessage = discoveryOutcome.RateLimited ? discoveryOutcome.Error ?? "DR begrænser opslag." : string.Empty;
-                Report(new ScrapeProgressUpdate("Partial sync klar til næste runde", processedInRound, roundBudget, string.Empty, result.ValidItems.Count, result.InvalidDetails.Count));
+                Report(new ScrapeProgressUpdate("Gemmer batch og fortsætter", processedInRound, roundBudget, string.Empty, result.ValidItems.Count, result.InvalidDetails.Count));
                 SaveCheckpoint();
                 return result;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            var slot = processedInRound % workers;
+            if (slot == 0)
+            {
+                var count = Math.Min(workers, roundBudget - processedInRound);
+                Report(new ScrapeProgressUpdate($"Kontrollerer {count} titler parallelt", processedInRound + 1, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count));
+                group = await Task.WhenAll(queue.GetRange(processedInRound, count).Select((candidate, index) => CheckAsync(candidate, index))).ConfigureAwait(false);
+            }
+            var check = group[slot];
             processedInRound++;
 
             try
@@ -320,7 +345,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     result.ValidItems.Count,
                     result.InvalidDetails.Count));
 
-                var item = await FetchItemMetadataAsync(entry, seriesCache, seasonCache, http, cancellationToken).ConfigureAwait(false);
+                if (check.Error != null) throw check.Error;
+                var item = check.Item;
                 if (item == null)
                 {
                     protectedKeys.Add($"{ProviderKey}:{entry.Id}");
@@ -346,7 +372,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     result.ValidItems.Count,
                     result.InvalidDetails.Count));
 
-                var stream = await ResolveStreamAsync(entry.Id, http, cancellationToken).ConfigureAwait(false);
+                var stream = check.Stream!;
                 if (!stream.Success)
                 {
                     if (stream.IsAuthError)
@@ -397,7 +423,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
             catch (SourceRateLimitException rlEx)
             {
-                var delay = rlEx.RetryAfter ?? defaultDelay;
+                var delay = group.Select(x => x.Error).OfType<SourceRateLimitException>().Select(x => x.RetryAfter ?? defaultDelay).DefaultIfEmpty(defaultDelay).Max();
                 result.IsPartial = true;
                 result.RecommendedRetryDelay = delay;
                 result.ErrorMessage = $"{rlEx.Message} – delvis synkronisering gemt.";

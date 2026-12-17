@@ -60,19 +60,19 @@
                             <input id="tsjAutoPartialSync" type="checkbox" is="emby-checkbox" />
                             <span>Kør automatisk partial sync ved kildebegrænsninger eller store lister</span>
                         </label>
-                        <div class="fieldDescription checkboxFieldDescription">Næste batch starter automatisk efter pausen. Ved midlertidig begrænsning respekteres DR’s ventetid.</div>
+                        <div class="fieldDescription checkboxFieldDescription">Normale batches fortsætter straks. Ventetiden nedenfor gælder kun ved midlertidige fejl.</div>
                     </div>
 
                     <div class="inputContainer">
-                        <label class="inputLabel" for="tsjBatchPause">Pause mellem normale batches (sekunder)</label>
-                        <input id="tsjBatchPause" type="number" is="emby-input" min="1" max="120" value="5" />
+                        <label class="inputLabel" for="tsjWorkers">Parallelle workers (1–4 titler ad gangen)</label>
+                        <input id="tsjWorkers" type="number" is="emby-input" min="1" max="4" value="2" />
                     </div>
                     <div class="inputContainer">
-                        <label class="inputLabel" for="tsjPartialDelayMin">Ventetid ved midlertidig fejl, hvis DR ikke angiver en tid (minutter)</label>
+                        <label class="inputLabel" for="tsjPartialDelayMin">Ventetid ved midlertidig fejl uden angivet ventetid (minutter)</label>
                         <input id="tsjPartialDelayMin" type="number" is="emby-input" min="1" max="120" value="5" />
                     </div>
                     <div class="inputContainer">
-                        <label class="inputLabel" for="tsjPartialBatchSize">Titler pr. batch</label>
+                        <label class="inputLabel" for="tsjPartialBatchSize">Titler pr. batch (gemmer status og fortsætter straks)</label>
                         <input id="tsjPartialBatchSize" type="number" is="emby-input" min="20" max="500" value="120" />
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -407,7 +407,7 @@
                             ? "<div style='color:#ff8a80; margin-top:4px; font-size:0.9em;'>Fejl: " + escapeHtml(src.LastError) + "</div>"
                             : "";
 
-                        const lastSync = src.LastSyncUtc ? escapeHtml(src.LastSyncUtc) : "Aldrig"; const nextPartial = src.NextPartialSyncUtc ? (" | Næste batch: " + escapeHtml(src.NextPartialSyncUtc)) : "";
+                        const lastSync = src.LastSyncUtc ? escapeHtml(src.LastSyncUtc) : "Aldrig"; const nextPartial = src.NextPartialSyncUtc ? (" | Næste forsøg: " + escapeHtml(src.NextPartialSyncUtc)) : "";
                         const stateLabel = src.Enabled ? "Aktiv" : "Pause";
                         const toggleLabel = src.Enabled ? "Sæt på pause" : "Aktivér";
                         const filterLabel = formatFilterLabel(src.ContentFilter || "auto");
@@ -451,7 +451,7 @@
                     currentConfig.SeparateMoviesAndSeriesFolders = page.querySelector("#tsjSeparateFolders").checked;
                     currentConfig.UseDirectStreamUrls = page.querySelector("#tsjUseDirectStream").checked;
                     currentConfig.RemoveInvalidItems = page.querySelector("#tsjRemoveInvalid").checked;
-                    currentConfig.TriggerLibraryScan = page.querySelector("#tsjTriggerScan").checked; currentConfig.AutoResumePartialSync = page.querySelector("#tsjAutoPartialSync").checked; currentConfig.BatchPauseSeconds = Math.max(1, Math.min(120, parseInt(el("tsjBatchPause").value, 10) || 5));
+                    currentConfig.TriggerLibraryScan = page.querySelector("#tsjTriggerScan").checked; currentConfig.AutoResumePartialSync = page.querySelector("#tsjAutoPartialSync").checked; currentConfig.WorkerCount = Math.max(1, Math.min(4, parseInt(el("tsjWorkers").value, 10) || 2));
                     currentConfig.PartialSyncDelayMinutes = Math.max(1, Math.min(120, parseInt(page.querySelector("#tsjPartialDelayMin").value, 10) || 5)); currentConfig.PartialSyncBatchSize = Math.max(20, Math.min(500, parseInt(page.querySelector("#tsjPartialBatchSize").value, 10) || 120));
                     currentConfig.DrtvEmail = page.querySelector("#tsjDrtvEmail").value.trim();
                     currentConfig.DrtvPassword = page.querySelector("#tsjDrtvPassword").value;
@@ -475,7 +475,7 @@
                         page.querySelector("#tsjSeparateFolders").checked = currentConfig.SeparateMoviesAndSeriesFolders !== false;
                         page.querySelector("#tsjUseDirectStream").checked = currentConfig.UseDirectStreamUrls !== false;
                         page.querySelector("#tsjRemoveInvalid").checked = currentConfig.RemoveInvalidItems !== false;
-                        page.querySelector("#tsjTriggerScan").checked = currentConfig.TriggerLibraryScan !== false; page.querySelector("#tsjAutoPartialSync").checked = currentConfig.AutoResumePartialSync !== false; el("tsjBatchPause").value = currentConfig.BatchPauseSeconds || 5;
+                        page.querySelector("#tsjTriggerScan").checked = currentConfig.TriggerLibraryScan !== false; page.querySelector("#tsjAutoPartialSync").checked = currentConfig.AutoResumePartialSync !== false; el("tsjWorkers").value = currentConfig.WorkerCount || 2;
                         page.querySelector("#tsjPartialDelayMin").value = currentConfig.PartialSyncDelayMinutes || 5; page.querySelector("#tsjPartialBatchSize").value = currentConfig.PartialSyncBatchSize || 120;
                         page.querySelector("#tsjDrtvEmail").value = currentConfig.DrtvEmail || "";
                         page.querySelector("#tsjDrtvPassword").value = currentConfig.DrtvPassword || "";

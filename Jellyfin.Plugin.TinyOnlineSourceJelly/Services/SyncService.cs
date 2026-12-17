@@ -401,14 +401,21 @@ public static class SyncService
             TimeSpan? partialDelay = null;
             var partialSourceIds = new List<string>();
 
+            var continuingBatch = false;
             for (var sIdx = 0; sIdx < targets.Count; sIdx++)
             {
                 var source = targets[sIdx];
+                var previousBatch = continuingBatch;
+                continuingBatch = false;
                 cancellationToken.ThrowIfCancellationRequested();
                 source.LastSyncUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm 'UTC'");
                 source.NextPartialSyncUtc = string.Empty;
                 source.LastError = string.Empty;
-                source.InvalidDetails = new List<string>();
+                if (!previousBatch)
+                {
+                    source.AddedCount = source.RemovedCount = source.InvalidCount = 0;
+                    source.InvalidDetails = new List<string>();
+                }
 
                 UpdateProgress(p =>
                 {
@@ -546,17 +553,19 @@ public static class SyncService
                     {
                         source.LastError = "Delvis synkronisering gemt. Start synkroniseringen igen for at fortsætte.";
                     }
-                    source.AddedCount = exported.AddedCount;
-                    source.RemovedCount = exported.RemovedCount;
-                    source.InvalidCount = scraped.InvalidDetails.Count;
-                    source.InvalidDetails = scraped.InvalidDetails.Take(50).ToList();
+                    source.AddedCount += exported.AddedCount;
+                    source.RemovedCount += exported.RemovedCount;
+                    source.InvalidCount += scraped.InvalidDetails.Count;
+                    source.InvalidDetails = source.InvalidDetails.Concat(scraped.InvalidDetails).Take(50).ToList();
 
                     result.TotalValid += source.ValidCount;
                     result.TotalAdded += exported.AddedCount;
                     result.TotalRemoved += exported.RemovedCount;
                     totalInvalidOverall += scraped.InvalidDetails.Count;
 
-                    if (scraped.IsPartial && config.AutoResumePartialSync)
+                    var runNextBatch = scraped.IsPartial && config.AutoResumePartialSync
+                        && scraped.RecommendedRetryDelay == TimeSpan.Zero && scraped.ProcessedIds.Count > 0;
+                    if (scraped.IsPartial && config.AutoResumePartialSync && !runNextBatch)
                     {
                         var delay = scraped.RecommendedRetryDelay
                             ?? TimeSpan.FromMinutes(Math.Clamp(config.PartialSyncDelayMinutes > 0 ? config.PartialSyncDelayMinutes : 5, 1, 120));
@@ -578,6 +587,14 @@ public static class SyncService
                         p.TotalInvalid = totalInvalidOverall;
                     });
                     plugin.SaveConfiguration();
+                    if (runNextBatch)
+                    {
+                        // ValidCount is cumulative for this source. Count it only once.
+                        result.TotalValid -= source.ValidCount;
+                        continuingBatch = true;
+                        sIdx--;
+                        await Task.Yield();
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
