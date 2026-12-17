@@ -1,0 +1,11 @@
+[
+  {
+    "guid": "7c4a9e21-8d3b-4f6a-9c52-1b8e4d7a0f31",
+    "name": "TinyOnlineSourceJelly",
+    "description": "Synkroniserer lovlige videokilder (fx DR TV) til .strm, .nfo, cover og undertekster direkte i Jellyfin.",
+    "overview": "Lovlige eksterne videokilder med kontrolpanel og direkte streaming.",
+    "owner": "Salvationdk",
+    "category": "General",
+    "versions": []
+  }
+]

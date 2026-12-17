@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+    <meta charset="utf-8" />
+    <title>TinyOnlineSourceJelly</title>
+</head>
+<body>
+    <div id="TinyOnlineSourceJellyConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="tsjSettingsForm">
+                    <div class="sectionTitleContainer flex align-items-center">
+                        <h2 class="sectionTitle">TinyOnlineSourceJelly</h2>
+                    </div>
+
+                    <p style="opacity:0.85; margin-top:0;">
+                        Indsæt links til lovlige videoudbydere (pt. DR TV). Plugin'et scraper cover, titel, beskrivelse og undertekster til en mappe, Jellyfin læser som bibliotek, og sender afspilningen videre direkte fra originalkilden via HTTP 302.
+                    </p>
+
+                    <div id="tsjStatus" style="display:none; padding:10px 14px; border-radius:6px; margin-bottom:16px; background:rgba(255,255,255,0.08);"></div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjServerUrl">Jellyfin-serverens URL (bruges i .strm-filer)</label>
+                        <input id="tsjServerUrl" type="text" is="emby-input" placeholder="http://192.168.0.112:8096" />
+                        <div class="fieldDescription">Brug IP eller domæne som TV og telefoner kan nå – undgå localhost/127.0.0.1.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjOutputDir">Biblioteksmappe på Jellyfin-serveren</label>
+                        <input id="tsjOutputDir" type="text" is="emby-input" placeholder="/media/onlinekilder" />
+                        <div class="fieldDescription">Stien som Jellyfin-serveren (SA6400-2) selv ser. Tilføj samme mappe som bibliotek i Jellyfin.</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="tsjRemoveInvalid" type="checkbox" is="emby-checkbox" />
+                            <span>Fjern ugyldige / udløbne titler automatisk fra mappen</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Fjerner kun mapper som plugin'et selv har oprettet og registreret.</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="tsjTriggerScan" type="checkbox" is="emby-checkbox" />
+                            <span>Start Jellyfin biblioteksscan når der tilføjes eller fjernes titler</span>
+                        </label>
+                    </div>
+
+                    <div style="display:flex; flex-wrap:wrap; gap:10px; margin:16px 0 28px 0;">
+                        <button is="emby-button" type="submit" class="raised button-submit">
+                            <span>Gem indstillinger</span>
+                        </button>
+                        <button id="tsjSyncAllBtn" is="emby-button" type="button" class="raised button-accent">
+                            <span>Synkroniser alle nu</span>
+                        </button>
+                        <button id="tsjRefreshBtn" is="emby-button" type="button" class="raised">
+                            <span>Opdater status</span>
+                        </button>
+                    </div>
+                </form>
+
+                <hr style="opacity:0.2; margin:20px 0;" />
+
+                <h3>Tilføj ny lovlig kilde</h3>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
+                    <div class="inputContainer" style="margin:0;">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewName">Navn (bliver undermappe)</label>
+                        <input id="tsjNewName" type="text" is="emby-input" placeholder="DR Dokumentar" />
+                    </div>
+                    <div class="inputContainer" style="margin:0;">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewUrl">Link eller ID</label>
+                        <input id="tsjNewUrl" type="text" is="emby-input" placeholder="https://www.dr.dk/drtv/..." />
+                    </div>
+                    <div class="inputContainer" style="margin:0;">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewProvider">Adapter</label>
+                        <select id="tsjNewProvider" is="emby-select">
+                            <option value="auto">Auto-detekter</option>
+                            <option value="drtv">DR TV</option>
+                        </select>
+                    </div>
+                    <div class="inputContainer" style="margin:0;">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewMax">Maks. titler</label>
+                        <input id="tsjNewMax" type="number" is="emby-input" min="1" max="200" value="30" />
+                    </div>
+                    <div>
+                        <button id="tsjAddSourceBtn" is="emby-button" type="button" class="raised button-submit">
+                            <span>Tilføj kilde</span>
+                        </button>
+                    </div>
+                </div>
+
+                <h3>Aktive kilder og status</h3>
+                <div id="tsjSourcesList"></div>
+            </div>
+        </div>
+
+        <script type="text/javascript">
+            (function () {
+                const pluginId = "7c4a9e21-8d3b-4f6a-9c52-1b8e4d7a0f31";
+                const page = document.querySelector("#TinyOnlineSourceJellyConfigPage");
+                let currentConfig = null;
+                let initialized = false;
+
+                function escapeHtml(text) {
+                    const div = document.createElement("div");
+                    div.textContent = text == null ? "" : String(text);
+                    return div.innerHTML;
+                }
+
+                function setStatus(message, isError) {
+                    const el = page.querySelector("#tsjStatus");
+                    el.textContent = message;
+                    el.style.display = "block";
+                    el.style.borderLeft = isError ? "4px solid #e53935" : "4px solid #43a047";
+                }
+
+                function renderSources() {
+                    const container = page.querySelector("#tsjSourcesList");
+                    const sources = (currentConfig && currentConfig.Sources) || [];
+                    if (sources.length === 0) {
+                        container.innerHTML = "<p style='opacity:0.75;'>Ingen kilder tilføjet endnu.</p>";
+                        return;
+                    }
+
+                    const rows = sources.map(function (src) {
+                        const details = (src.InvalidDetails || []).length > 0
+                            ? "<details style='margin-top:6px;'><summary style='cursor:pointer; opacity:0.85;'>Vis ugyldige/fjernede (" + src.InvalidDetails.length + ")</summary><ul style='margin:6px 0 0 18px; padding:0; font-size:0.9em;'>" +
+                              src.InvalidDetails.map(function (d) { return "<li>" + escapeHtml(d) + "</li>"; }).join("") +
+                              "</ul></details>"
+                            : "";
+
+                        const errorBox = src.LastError
+                            ? "<div style='color:#ff8a80; margin-top:4px; font-size:0.9em;'>Fejl: " + escapeHtml(src.LastError) + "</div>"
+                            : "";
+
+                        const lastSync = src.LastSyncUtc ? escapeHtml(src.LastSyncUtc) : "Aldrig";
+                        const stateLabel = src.Enabled ? "Aktiv" : "Pause";
+                        const toggleLabel = src.Enabled ? "Sæt på pause" : "Aktivér";
+
+                        return (
+                            "<div style='padding:12px 14px; margin-bottom:10px; border-radius:6px; background:rgba(255,255,255,0.06);'>" +
+                                "<div style='display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; align-items:center;'>" +
+                                    "<div>" +
+                                        "<strong>" + escapeHtml(src.Name) + "</strong> " +
+                                        "<span style='opacity:0.75; font-size:0.88em;'>[" + escapeHtml(src.Provider) + " | " + stateLabel + " | maks. " + (src.MaxItems || 30) + "]</span>" +
+                                        "<div style='opacity:0.8; font-size:0.9em; word-break:break-all;'>" + escapeHtml(src.Url) + "</div>" +
+                                        "<div style='margin-top:4px; font-size:0.9em;'>" +
+                                            "Gyldige: <strong>" + (src.ValidCount || 0) + "</strong> | " +
+                                            "Tilføjet: <strong>" + (src.AddedCount || 0) + "</strong> | " +
+                                            "Ugyldige: <strong>" + (src.InvalidCount || 0) + "</strong> | " +
+                                            "Fjernet: <strong>" + (src.RemovedCount || 0) + "</strong> | " +
+                                            "Sidst synkroniseret: " + lastSync +
+                                        "</div>" +
+                                        errorBox +
+                                        details +
+                                    "</div>" +
+                                    "<div style='display:flex; flex-wrap:wrap; gap:8px;'>" +
+                                        "<button is='emby-button' type='button' class='raised tsj-sync-one' data-id='" + escapeHtml(src.Id) + "'><span>Synkroniser</span></button>" +
+                                        "<button is='emby-button' type='button' class='raised tsj-toggle-one' data-id='" + escapeHtml(src.Id) + "'><span>" + toggleLabel + "</span></button>" +
+                                        "<button is='emby-button' type='button' class='raised tsj-delete-one' data-id='" + escapeHtml(src.Id) + "' style='background:#b71c1c; color:#fff;'><span>Slet</span></button>" +
+                                    "</div>" +
+                                "</div>" +
+                            "</div>"
+                        );
+                    }).join("");
+
+                    container.innerHTML = rows;
+                }
+
+                function loadConfig() {
+                    Dashboard.showLoadingMsg();
+                    return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        currentConfig = config || {};
+                        currentConfig.Sources = currentConfig.Sources || [];
+                        page.querySelector("#tsjServerUrl").value = currentConfig.ServerBaseUrl || "http://192.168.0.112:8096";
+                        page.querySelector("#tsjOutputDir").value = currentConfig.OutputDirectory || "";
+                        page.querySelector("#tsjRemoveInvalid").checked = currentConfig.RemoveInvalidItems !== false;
+                        page.querySelector("#tsjTriggerScan").checked = currentConfig.TriggerLibraryScan !== false;
+                        renderSources();
+                        Dashboard.hideLoadingMsg();
+                    }).catch(function (err) {
+                        Dashboard.hideLoadingMsg();
+                        setStatus("Kunne ikke hente konfiguration: " + (err && err.statusText ? err.statusText : err), true);
+                    });
+                }
+
+                function saveConfig(message) {
+                    currentConfig.ServerBaseUrl = page.querySelector("#tsjServerUrl").value.trim().replace(/\/+$/, "");
+                    currentConfig.OutputDirectory = page.querySelector("#tsjOutputDir").value.trim();
+                    currentConfig.RemoveInvalidItems = page.querySelector("#tsjRemoveInvalid").checked;
+                    currentConfig.TriggerLibraryScan = page.querySelector("#tsjTriggerScan").checked;
+
+                    Dashboard.showLoadingMsg();
+                    return ApiClient.updatePluginConfiguration(pluginId, currentConfig).then(function () {
+                        Dashboard.hideLoadingMsg();
+                        renderSources();
+                        setStatus(message || "Indstillinger gemt.", false);
+                    }).catch(function (err) {
+                        Dashboard.hideLoadingMsg();
+                        setStatus("Kunne ikke gemme indstillinger: " + (err && err.statusText ? err.statusText : err), true);
+                    });
+                }
+
+                function triggerSync(sourceId) {
+                    const endpoint = sourceId
+                        ? "TinyOnlineSource/Sync/" + encodeURIComponent(sourceId)
+                        : "TinyOnlineSource/Sync";
+
+                    Dashboard.showLoadingMsg();
+                    ApiClient.ajax({
+                        type: "POST",
+                        url: ApiClient.getUrl(endpoint),
+                        dataType: "json"
+                    }).then(function (res) {
+                        Dashboard.hideLoadingMsg();
+                        const txt = res && res.Message ? res.Message : "Synkronisering gennemført.";
+                        loadConfig().then(function () { setStatus(txt, false); });
+                    }).catch(function (err) {
+                        Dashboard.hideLoadingMsg();
+                        setStatus("Synkronisering fejlede: " + (err && err.statusText ? err.statusText : err), true);
+                    });
+                }
+
+                function bindEvents() {
+                    if (initialized) return;
+                    initialized = true;
+
+                    page.querySelector("#tsjSettingsForm").addEventListener("submit", function (e) {
+                        e.preventDefault();
+                        saveConfig("Indstillinger gemt.");
+                    });
+
+                    page.querySelector("#tsjSyncAllBtn").addEventListener("click", function () {
+                        triggerSync(null);
+                    });
+
+                    page.querySelector("#tsjRefreshBtn").addEventListener("click", function () {
+                        loadConfig().then(function () { setStatus("Status opdateret.", false); });
+                    });
+
+                    page.querySelector("#tsjAddSourceBtn").addEventListener("click", function () {
+                        const name = page.querySelector("#tsjNewName").value.trim();
+                        const url = page.querySelector("#tsjNewUrl").value.trim();
+                        const provider = page.querySelector("#tsjNewProvider").value;
+                        const maxItems = Math.max(1, Math.min(200, parseInt(page.querySelector("#tsjNewMax").value, 10) || 30));
+
+                        if (!name || !url) {
+                            setStatus("Udfyld både navn og link/ID før du tilføjer en kilde.", true);
+                            return;
+                        }
+
+                        const newId = (window.crypto && window.crypto.randomUUID)
+                            ? window.crypto.randomUUID().replace(/-/g, "")
+                            : String(Date.now());
+
+                        currentConfig.Sources.push({
+                            Id: newId,
+                            Name: name,
+                            Url: url,
+                            Provider: provider,
+                            Enabled: true,
+                            MaxItems: maxItems,
+                            ValidCount: 0,
+                            AddedCount: 0,
+                            RemovedCount: 0,
+                            InvalidCount: 0,
+                            LastSyncUtc: "",
+                            LastError: "",
+                            InvalidDetails: []
+                        });
+
+                        page.querySelector("#tsjNewName").value = "";
+                        page.querySelector("#tsjNewUrl").value = "";
+                        saveConfig("Kilden '" + name + "' er tilføjet og gemt.");
+                    });
+
+                    page.querySelector("#tsjSourcesList").addEventListener("click", function (e) {
+                        const syncBtn = e.target.closest(".tsj-sync-one");
+                        if (syncBtn) {
+                            triggerSync(syncBtn.getAttribute("data-id"));
+                            return;
+                        }
+
+                        const toggleBtn = e.target.closest(".tsj-toggle-one");
+                        if (toggleBtn) {
+                            const id = toggleBtn.getAttribute("data-id");
+                            const src = currentConfig.Sources.find(function (s) { return s.Id === id; });
+                            if (src) {
+                                src.Enabled = !src.Enabled;
+                                saveConfig("Status ændret for '" + src.Name + "'.");
+                            }
+                            return;
+                        }
+
+                        const deleteBtn = e.target.closest(".tsj-delete-one");
+                        if (deleteBtn) {
+                            const id = deleteBtn.getAttribute("data-id");
+                            const src = currentConfig.Sources.find(function (s) { return s.Id === id; });
+                            if (!src) return;
+                            currentConfig.Sources = currentConfig.Sources.filter(function (s) { return s.Id !== id; });
+                            saveConfig("Kilden '" + src.Name + "' er fjernet fra listen.");
+                        }
+                    });
+                }
+
+                page.addEventListener("pageshow", function () {
+                    bindEvents();
+                    loadConfig();
+                });
+            })();
+        </script>
+    </div>
+</body>
+</html>

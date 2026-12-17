@@ -1,0 +1,105 @@
+name: Build & Release Jellyfin Plugin
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - "manifest.json"
+      - "README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PLUGIN_NAME: "TinyOnlineSourceJelly"
+  PROJECT_PATH: "Jellyfin.Plugin.TinyOnlineSourceJelly/Jellyfin.Plugin.TinyOnlineSourceJelly.csproj"
+  PLUGIN_GUID: "7c4a9e21-8d3b-4f6a-9c52-1b8e4d7a0f31"
+  TARGET_ABI: "12.4.0.0"
+  PLUGIN_VERSION: "1.0.0.${{ github.run_number }}"
+  DOTNET_VERSION: "10.0.x"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hent kode
+        uses: actions/checkout@v4
+
+      - name: Opsaet .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Byg og udgiv plugin
+        run: |
+          dotnet publish "$PROJECT_PATH" -c Release -o dist/plugin \
+            -p:Version="$PLUGIN_VERSION" \
+            -p:AssemblyVersion="$PLUGIN_VERSION" \
+            -p:FileVersion="$PLUGIN_VERSION"
+
+      - name: Opret meta.json og zip-pakke
+        run: |
+          TAG="v${PLUGIN_VERSION}"
+          ZIP_NAME="tiny-onlinesourcejelly_${PLUGIN_VERSION}.zip"
+          NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          cat <<EOF > dist/plugin/meta.json
+          {
+            "category": "General",
+            "guid": "${PLUGIN_GUID}",
+            "name": "${PLUGIN_NAME}",
+            "description": "Synkroniserer lovlige videokilder (fx DR TV) til Jellyfin.",
+            "overview": "Lovlige eksterne videokilder med kontrolpanel og direkte streaming.",
+            "owner": "${GITHUB_REPOSITORY_OWNER}",
+            "targetAbi": "${TARGET_ABI}",
+            "timestamp": "${NOW}",
+            "version": "${PLUGIN_VERSION}"
+          }
+          EOF
+
+          (cd dist/plugin && zip -r "../${ZIP_NAME}" . -x "*.pdb")
+          CHECKSUM=$(md5sum "dist/${ZIP_NAME}" | awk '{print $1}')
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+          echo "CHECKSUM=${CHECKSUM}" >> "$GITHUB_ENV"
+          echo "NOW=${NOW}" >> "$GITHUB_ENV"
+
+      - name: Opdater manifest.json
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          zip_name = os.environ["ZIP_NAME"]
+          entry = {
+              "version": os.environ["PLUGIN_VERSION"],
+              "changelog": f"Automatisk build {tag}",
+              "targetAbi": os.environ["TARGET_ABI"],
+              "sourceUrl": f"https://github.com/{repo}/releases/download/{tag}/{zip_name}",
+              "checksum": os.environ["CHECKSUM"],
+              "timestamp": os.environ["NOW"],
+          }
+
+          with open("manifest.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          data[0]["versions"].insert(0, entry)
+          with open("manifest.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2, ensure_ascii=False)
+          PY
+
+      - name: Opret GitHub Release med zip-pakken
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" "dist/${ZIP_NAME}" \
+            --title "TinyOnlineSourceJelly ${TAG}" \
+            --notes "Automatisk build til Jellyfin ${TARGET_ABI}."
+
+      - name: Commit opdateret manifest.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git diff --cached --quiet || (git commit -m "chore: update manifest for ${TAG} [skip ci]" && git push)
