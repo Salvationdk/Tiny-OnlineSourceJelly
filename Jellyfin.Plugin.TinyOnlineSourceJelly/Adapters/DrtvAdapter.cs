@@ -1240,7 +1240,7 @@ public class DrtvAdapter : IWebKildeAdapter
             return items;
         }
 
-        var pageUrl = $"{PlatformApi}/page?{CatalogParams}&list_page_size=24&max_list_prefetch=20&path={Uri.EscapeDataString(pagePath)}&sub=Anonymous&text_entry_format=html";
+        var pageUrl = $"{PlatformApi}/page?{CatalogParams}&list_page_size=24&max_list_prefetch=10&path={Uri.EscapeDataString(pagePath)}&sub=Anonymous&text_entry_format=html";
         var pendingLists = new List<PendingList>();
         var containerQueue = new List<ContainerRef>();
 
