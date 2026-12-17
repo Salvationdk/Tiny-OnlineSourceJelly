@@ -68,7 +68,21 @@ public sealed class SourceMetadata
         }
         foreach (var (key, divisor) in new[]{("durationInMinutes",1d),("durationInSeconds",60d),("durationInMilliseconds",60000d),("durationMs",60000d),("duration",60d)})
         {
-            if (!double.TryParse(First(key), NumberStyles.Float,CultureInfo.InvariantCulture,out var length)) continue;
+            var durationText = First(key);
+            if (durationText.StartsWith("PT",StringComparison.Ordinal))
+            {
+                try
+                {
+                    var span = System.Xml.XmlConvert.ToTimeSpan(durationText);
+                    if (span.TotalMinutes > 0 && span.TotalMinutes <= 1440)
+                    {
+                        Add("runtime",Math.Max(1,Math.Round(span.TotalMinutes)).ToString(CultureInfo.InvariantCulture));
+                        break;
+                    }
+                }
+                catch (Exception ex) when (ex is FormatException or OverflowException) { }
+            }
+            if (!double.TryParse(durationText, NumberStyles.Float,CultureInfo.InvariantCulture,out var length)) continue;
             var minutes = length / divisor;
             if (minutes > 0 && minutes <= 1440) { Add("runtime",Math.Max(1,Math.Round(minutes)).ToString(CultureInfo.InvariantCulture)); break; }
         }

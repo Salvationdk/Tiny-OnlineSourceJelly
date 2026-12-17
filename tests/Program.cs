@@ -117,6 +117,9 @@ try
     Assert(best is {Height:1080, Kbps:2263} && !best.Playlist.Contains("low.m3u8") &&
         best.Playlist.Contains("https://media.dr.dk/a/high.m3u8") && best.Playlist.Contains("https://media.dr.dk/a/sound.m3u8")
         && best.Playlist.Contains("https://media.dr.dk/sub.m3u8"), "HLS quality or audio/subtitle loss");
+    using var isoDuration = JsonDocument.Parse("""{"duration":"PT1H13M","productionYear":1999,"genres":[{"name":"Kultur"}]}""");
+    var parsed = SourceMetadata.Read(isoDuration.RootElement);
+    Assert(parsed.Fields["runtime"].Single() == "73" && parsed.Fields["genre"].Single() == "Kultur" && parsed.Year == 1999, "ISO duration / nested genre");
     var meta = await adapter.ReadRegisteredAsync("1", false, http, default);
     Assert(meta?.Year == 2025 && meta.Description == "Dansk & svensk", "DR year and description");
     meta!.UseRedirectEndpoint=false; meta.DirectStreamUrl="https://media.dr.dk/test.m3u8";

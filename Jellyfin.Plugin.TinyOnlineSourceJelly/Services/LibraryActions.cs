@@ -118,6 +118,10 @@ public static partial class LibraryExporter
         var folder = Path.Combine(Options.OutputDirectory,"Gemte videoer",file.Episode ? "Serier" : "Film");
         if (file.Episode && file.ShowDir != null) folder = Path.Combine(folder,Path.GetFileName(file.ShowDir),Path.GetFileName(Path.GetDirectoryName(file.Base))!);
         else folder = Path.Combine(folder,SanitizeName(Path.GetFileName(file.Base),"video",80)+" ["+file.Id+"]");
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Options.OutputDirectory));
+        var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+        folder = ResolveSafePath(root, prefix, ToRelativeUnixPath(root, folder), 3)
+            ?? throw new IOException("Ugyldig sti til gemte videoer.");
         Directory.CreateDirectory(folder);
         var dest = Path.Combine(folder,Path.GetFileName(file.Base));
         if (File.Exists(dest+".mkv")) throw new IOException("Videoen er allerede gemt.");
@@ -143,12 +147,38 @@ public static partial class LibraryExporter
             await proc.WaitForExitAsync();
             await drain;
             token.ThrowIfCancellationRequested();
-            if (proc.ExitCode != 0 || seconds < duration * 0.99 || new FileInfo(temp).Length == 0)
+            if (proc.ExitCode != 0 || seconds <= 0 || seconds < duration - Math.Min(2, Math.Max(0.25, duration * 0.01)) || new FileInfo(temp).Length == 0)
                 throw new IOException("FFmpeg kunne ikke gemme hele videoen.");
             File.Move(temp,dest+".mkv");
-            foreach (var ext in new[]{".nfo",".da.vtt","-thumb.jpg"})
-                if (File.Exists(file.Base+ext) && !File.Exists(dest+ext)) File.Copy(file.Base+ext,dest+ext);
-            return dest+".mkv";
+            var warnings = 0;
+            void CopyOptional(string from, string to)
+            {
+                try
+                {
+                    if (File.Exists(from) && !File.Exists(to) && !File.GetAttributes(from).HasFlag(FileAttributes.ReparsePoint))
+                        File.Copy(from,to);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { warnings++; }
+            }
+            foreach (var ext in new[]{".nfo",".da.vtt","-thumb.jpg"}) CopyOptional(file.Base+ext,dest+ext);
+            if (!File.Exists(dest+".da.vtt") && !string.IsNullOrEmpty(stream.SubtitleUrl) && adapter.IsAllowedStreamHost(stream.SubtitleUrl))
+            {
+                await TryDownloadAsync(stream.SubtitleUrl,temp,http,true,token);
+                if (File.Exists(temp)) File.Move(temp,dest+".da.vtt",false);
+                else warnings++;
+            }
+            var original = Path.GetDirectoryName(file.Base)!;
+            var target = folder;
+            if (file.Episode && file.ShowDir != null)
+            {
+                CopyOptional(Path.Combine(original,"season.nfo"),Path.Combine(folder,"season.nfo"));
+                original = file.ShowDir;
+                target = Path.GetDirectoryName(folder)!;
+                CopyOptional(Path.Combine(original,"tvshow.nfo"),Path.Combine(target,"tvshow.nfo"));
+            }
+            foreach (var name in new[]{"poster.jpg","fanart.jpg","logo.png"})
+                CopyOptional(Path.Combine(original,name),Path.Combine(target,name));
+            return dest+".mkv" + (warnings > 0 ? " · Nogle ekstra filer kunne ikke kopieres." : "");
         }
         finally { File.Delete(temp); }
     }

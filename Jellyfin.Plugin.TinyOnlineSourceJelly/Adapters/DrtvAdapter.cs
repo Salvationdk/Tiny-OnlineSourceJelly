@@ -2095,6 +2095,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 }
 
                 var episodeTitle = ResolveEpisodeTitle(root, fullTitle, series.Title);
+                // Only inherit show-level classifications, never its cast, date or external IDs.
+                foreach (var tag in new[] { "genre", "country", "studio" })
+                    if (!details.Fields.ContainsKey(tag) && series.Metadata.Fields.TryGetValue(tag, out var field))
+                        details.Fields[tag] = new List<string>(field);
 
                 return new MediaItemInfo
                 {
