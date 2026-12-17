@@ -7,19 +7,200 @@
 <body>
     <div id="TinyOnlineSourceJellyConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
         <div data-role="content">
-            <div class="content-primary">
-                <form id="tsjSettingsForm">
-                    <div class="sectionTitleContainer flex align-items-center">
-                        <h2 class="sectionTitle">TinyOnlineSourceJelly</h2>
+            <style>
+#TinyOnlineSourceJellyConfigPage .tiny{
+--bg:#0e111a;--card:#181d29;--line:#2b3242;--text:#f4f6fb;--gray:#a4afc4;--accent:#51dcf4;--mint:#5ce4b5;
+color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;max-width:1230px;margin:auto;padding:clamp(16px,3vw,40px);border-radius:18px;box-sizing:border-box;font-variant-numeric:tabular-nums;color-scheme:dark;}
+#TinyOnlineSourceJellyConfigPage .tiny *{box-sizing:border-box}
+#TinyOnlineSourceJellyConfigPage .tiny [hidden]{display:none!important}
+#TinyOnlineSourceJellyConfigPage .tiny h2,#TinyOnlineSourceJellyConfigPage .tiny h3,#TinyOnlineSourceJellyConfigPage .tiny p{margin:0}
+#TinyOnlineSourceJellyConfigPage .tiny h2{font-size:22px;letter-spacing:-.7px;font-weight:650}
+#TinyOnlineSourceJellyConfigPage .tiny h3{font-size:18px;font-weight:600;letter-spacing:-.35px}
+#TinyOnlineSourceJellyConfigPage .tiny small,#TinyOnlineSourceJellyConfigPage .tiny .fieldDescription{color:var(--gray);font-size:13px}
+#TinyOnlineSourceJellyConfigPage .tiny svg{width:18px;height:18px;flex-shrink:0;vertical-align:middle}
+#TinyOnlineSourceJellyConfigPage .tiny header,#TinyOnlineSourceJellyConfigPage .tiny .tr,#TinyOnlineSourceJellyConfigPage .tiny .btns,#TinyOnlineSourceJellyConfigPage .tiny .brand,#TinyOnlineSourceJellyConfigPage .tiny nav,#TinyOnlineSourceJellyConfigPage .tiny .srcSummary,#TinyOnlineSourceJellyConfigPage .tiny .mark,#TinyOnlineSourceJellyConfigPage .tiny .pill,#TinyOnlineSourceJellyConfigPage .tiny .tone{display:flex;align-items:center;gap:12px}
+#TinyOnlineSourceJellyConfigPage .tiny header,#TinyOnlineSourceJellyConfigPage .tiny .tr{justify-content:space-between;flex-wrap:wrap}
+#TinyOnlineSourceJellyConfigPage .tiny .mark{border-radius:12px;width:42px;height:42px;background:linear-gradient(125deg,#61e2fb,#8984ff);justify-content:center;color:#11172b}
+#TinyOnlineSourceJellyConfigPage .tiny .mark svg{height:28px;width:28px}
+#TinyOnlineSourceJellyConfigPage .tiny .pill{color:var(--mint);background:#16322e;padding:5px 11px;font-size:12px;font-weight:600;gap:7px;border-radius:20px;white-space:nowrap}
+#TinyOnlineSourceJellyConfigPage .tiny .pill:before{content:"";width:6px;height:6px;background:currentColor;border-radius:100%}
+#TinyOnlineSourceJellyConfigPage .tiny .off{color:#b6b9c9;background:#303342}
+#TinyOnlineSourceJellyConfigPage .tiny button{margin:0;display:inline-flex;align-items:center;justify-content:center;gap:8px;background:#252c3b;border:1px solid #343d51;border-radius:9px;padding:10px 15px;min-height:40px;line-height:1.35;font-family:inherit;font-weight:550;font-size:14px;cursor:pointer;color:var(--text);box-shadow:none;text-transform:none}
+#TinyOnlineSourceJellyConfigPage .tiny button:hover{filter:brightness(1.17)}
+#TinyOnlineSourceJellyConfigPage .tiny button:disabled{opacity:.5;cursor:default}
+#TinyOnlineSourceJellyConfigPage .tiny button:focus-visible,#TinyOnlineSourceJellyConfigPage .tiny summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#TinyOnlineSourceJellyConfigPage .tiny .primary,#TinyOnlineSourceJellyConfigPage .tiny .button-submit,#TinyOnlineSourceJellyConfigPage .tiny #tsjAddSourceBtn{color:#091725;background:var(--accent);border-color:transparent}
+#TinyOnlineSourceJellyConfigPage .tiny nav{gap:26px;margin:22px 0 24px;border-bottom:1px solid var(--line);overflow:auto}
+#TinyOnlineSourceJellyConfigPage .tiny nav button{border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--gray);background:none;white-space:nowrap;padding:13px 1px}
+#TinyOnlineSourceJellyConfigPage .tiny nav button[aria-pressed=true]{color:var(--accent);border-color:currentColor}
+#TinyOnlineSourceJellyConfigPage .tiny .box,#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;margin:0 0 20px;overflow:hidden}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel{background:radial-gradient(ellipse at 86% 0%,#293159,transparent 58%),linear-gradient(110deg,#161f30,#181c2a);border-color:#303b55;isolation:isolate}
+#TinyOnlineSourceJellyConfigPage .tiny .waves{position:absolute;width:60%;height:166px;right:0;top:0;z-index:-1;pointer-events:none}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressState{font-size:13px;background:#111b2a;padding:5px 12px;border-radius:30px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressSource{font-size:13px;color:var(--gray);margin-top:16px!important}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPhase{font-size:clamp(18px,2vw,26px);letter-spacing:-.7px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressTitle{color:var(--gray)}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPercent{font-size:18px;color:var(--accent)}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressBarLabel{color:#c6cfe1;font-size:14px}
+#TinyOnlineSourceJellyConfigPage .tiny progress{border:none;border-radius:8px;overflow:hidden;background:#323b51;height:8px!important}
+#TinyOnlineSourceJellyConfigPage .tiny progress::-webkit-progress-bar{background:#323b51}
+#TinyOnlineSourceJellyConfigPage .tiny progress::-webkit-progress-value{background:linear-gradient(100deg,#49dcea,#9491ff);border-radius:8px}
+#TinyOnlineSourceJellyConfigPage .tiny .stats{display:grid;grid-template-columns:repeat(6,1fr);margin:21px 0 16px;gap:10px}
+#TinyOnlineSourceJellyConfigPage .tiny .stats>div{background:#101622ad;border:1px solid #2c3548;border-radius:11px;padding:14px}
+#TinyOnlineSourceJellyConfigPage .tiny .stats>div>div{font-size:13px;color:var(--gray)}
+#TinyOnlineSourceJellyConfigPage .tiny .stats strong{font-weight:600;letter-spacing:-.6px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressAdded{color:var(--accent)}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjQuality{color:#bab5ff;font-size:14px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressMessage,#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressBatch,#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressNext{font-size:13px;color:var(--gray)}
+#TinyOnlineSourceJellyConfigPage .tiny .source{border-bottom:1px solid var(--line);padding:17px 0}
+#TinyOnlineSourceJellyConfigPage .tiny .source:last-child{border:none;padding-bottom:0}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary{display:grid;grid-template-columns: minmax(0,1.8fr) 100px 100px 112px auto;gap:16px}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary b{font-weight:600;font-size:17px;display:block}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand>div{min-width:0}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand{min-width:0}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .mark{background:#203749;color:#57dafa;width:44px;height:44px;flex-shrink:0}
+#TinyOnlineSourceJellyConfigPage .tiny .source:nth-child(even) .mark{color:#b2a3ff;background:#312b4c}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .mark svg{width:23px}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .pill{justify-self:start}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary button{padding:9px 12px}
+#TinyOnlineSourceJellyConfigPage .tiny summary{cursor:pointer;color:var(--accent);font-size:14px}
+#TinyOnlineSourceJellyConfigPage .tiny .source details{margin:10px 0 0 55px;color:var(--gray);overflow-wrap:anywhere;font-size:14px}
+#TinyOnlineSourceJellyConfigPage .tiny .source details details{margin-left:0}
+#TinyOnlineSourceJellyConfigPage .tiny .source .btns{flex-wrap:wrap;margin:12px 0}
+#TinyOnlineSourceJellyConfigPage .tiny .tsj-delete-one{color:#ff9797;background:#3c2330;border-color:#613242}
+#TinyOnlineSourceJellyConfigPage .tiny .tone{margin-bottom:20px}
+#TinyOnlineSourceJellyConfigPage .tiny .tone small{color:#a7adbf}
+#TinyOnlineSourceJellyConfigPage .tiny .inputContainer,#TinyOnlineSourceJellyConfigPage .tiny .checkboxContainer,#TinyOnlineSourceJellyConfigPage .tiny form details{margin:16px 0}
+#TinyOnlineSourceJellyConfigPage .tiny input:not([type=checkbox]),#TinyOnlineSourceJellyConfigPage .tiny select{display:block;margin:6px 0 10px;width:100%;border:1px solid #384256;border-radius:8px;padding:10px 12px;color:var(--text);background:#101622;min-width:0;font:inherit}
+#TinyOnlineSourceJellyConfigPage .tiny input[type=checkbox]{accent-color:var(--accent)}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjCats label{border:1px solid var(--line);border-radius:9px;padding:9px 13px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjCats label:has(:checked){color:#ffbc93;background:#39281e}
+#TinyOnlineSourceJellyConfigPage .tiny .count{display:inline-block;background:#293448;border-radius:6px;color:#becce4;font-size:13px;padding:2px 8px;vertical-align:2px;margin-left:6px}
+@media(max-width:900px){#TinyOnlineSourceJellyConfigPage .tiny .stats{grid-template-columns:repeat(3,1fr)} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary{grid-template-columns:1fr 1fr 1fr} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand{grid-column:span 2} #TinyOnlineSourceJellyConfigPage .tiny .source details{margin-left:0} #TinyOnlineSourceJellyConfigPage .tiny .waves{opacity:.45}}
+@media(max-width:590px){#TinyOnlineSourceJellyConfigPage .tiny .box,#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel{padding:15px} #TinyOnlineSourceJellyConfigPage .tiny nav{gap:17px} #TinyOnlineSourceJellyConfigPage .tiny nav button{font-size:13px} #TinyOnlineSourceJellyConfigPage .tiny nav svg{display:none} #TinyOnlineSourceJellyConfigPage .tiny h2{font-size:19px} #TinyOnlineSourceJellyConfigPage .tiny .stats{grid-template-columns:repeat(2,1fr);gap:7px} #TinyOnlineSourceJellyConfigPage .tiny .stats>div{padding:9px 12px} #TinyOnlineSourceJellyConfigPage .tiny .btns{flex-wrap:wrap} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary{gap:9px} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary button{font-size:12px;padding:7px} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .mark{display:none} #TinyOnlineSourceJellyConfigPage .tiny .brand .pill{display:none} #TinyOnlineSourceJellyConfigPage .tiny .tr h2{font-size:17px} #TinyOnlineSourceJellyConfigPage .tiny .tr button{padding:8px 10px} #TinyOnlineSourceJellyConfigPage .tiny nav{display:grid;grid-template-columns:1fr 1fr;gap:4px} #TinyOnlineSourceJellyConfigPage .tiny nav button{padding:9px 0} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand{min-width:0} #TinyOnlineSourceJellyConfigPage .tiny #tsjEditor>div{grid-template-columns:minmax(0,1fr)!important}}
+
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerPanel{margin:12px 0}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin:12px 0}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList div{background:#121927;border-radius:8px;padding:10px;color:var(--gray);font-size:13px;overflow-wrap:anywhere}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList .activeJob{color:var(--mint)}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand > div:last-child{flex:1}
+#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand b,#TinyOnlineSourceJellyConfigPage .tiny .box,#TinyOnlineSourceJellyConfigPage .tiny #tsjStatus{overflow-wrap:anywhere}
+#TinyOnlineSourceJellyConfigPage .tiny .inputContainer{min-width:0}
+#TinyOnlineSourceJellyConfigPage .tiny .stats > div{min-width:0}
+#TinyOnlineSourceJellyConfigPage .tiny .stats strong{overflow-wrap:anywhere}
+#TinyOnlineSourceJellyConfigPage .tiny .waves{max-width:100%}
+#TinyOnlineSourceJellyConfigPage .tiny .btns button{min-width:auto}
+#TinyOnlineSourceJellyConfigPage .tiny [data-view="1"] h3{margin:20px 0 8px}
+#TinyOnlineSourceJellyConfigPage .tiny [data-view="1"] p{color:var(--gray);margin-bottom:16px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjEditor{border-top:1px solid var(--line);padding-top:18px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjFetchCats{margin-bottom:12px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjSaveCats{margin-top:12px}
+@media(max-width:590px){#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand .mark{display:none} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary{grid-template-columns:repeat(3,minmax(0,1fr))} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .pill{justify-self:end} #TinyOnlineSourceJellyConfigPage .tiny .brand h2{font-size:clamp(15px,4vw,19px)} #TinyOnlineSourceJellyConfigPage .tiny .brand .mark{width:34px;height:34px} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand{min-width:0} #TinyOnlineSourceJellyConfigPage .tiny .box button{white-space:normal}}
+</style><div class="content-primary tiny">
+<header><div class="brand"><div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v16l14-8zM19 4l3 2M19 20l3-2"/></svg></div><h2>TinyOnlineSourceJelly</h2></div>
+<div class="btns"><button type="button" id="tsjRefreshBtn" aria-label="Opdater status" title="Opdater status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 0 1 16-5l2 3m0-6v6h-6M21 13a9 9 0 0 1-16 5l-2-3m0 6v-6h6"/></svg></button><button type="button" class="primary" id="tsjSyncAllBtn"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 3l15 9-15 9z"/></svg> Synkroniser alle</button></div></header>
+<nav aria-label="Pluginmenu"><button type="button" data-tab="0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overblik</button><button type="button" data-tab="1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v16M8 4v16M13 4v16M17 5l4 14"/></svg>Bibliotek</button><button type="button" data-tab="2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h7l2 3h9v13H3z"/></svg>Kategorier</button><button type="button" data-tab="3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"/></svg>Indstillinger</button></nav>
+<div id="tsjStatus" style="display:none; padding:10px 14px; border-radius:6px; margin-bottom:16px; background:rgba(255,255,255,0.08);"></div>
+<div data-view="0"><section id="tsjProgressPanel"  aria-label="Synkroniseringsstatus"><svg class="waves" viewBox="0 0 600 166" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="tsjwave"><stop stop-color="#55d6ff" stop-opacity="0"/><stop offset=".46" stop-color="#5adaff"/><stop offset="1" stop-color="#a383ff"/></linearGradient></defs><path d="M0 76 C180 190 205 -54 344 55 S485 160 620 15" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 78 C180 184 205 -46 344 57 S485 154 620 19" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 80 C180 178 205 -38 344 59 S485 148 620 23" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 82 C180 172 205 -30 344 61 S485 142 620 27" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 84 C180 166 205 -22 344 63 S485 136 620 31" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 86 C180 160 205 -14 344 65 S485 130 620 35" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 88 C180 154 205 -6 344 67 S485 124 620 39" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 90 C180 148 205 2 344 69 S485 118 620 43" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 92 C180 142 205 10 344 71 S485 112 620 47" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 94 C180 136 205 18 344 73 S485 106 620 51" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 96 C180 130 205 26 344 75 S485 100 620 55" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 98 C180 124 205 34 344 77 S485 94 620 59" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 100 C180 118 205 42 344 79 S485 88 620 63" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 102 C180 112 205 50 344 81 S485 82 620 67" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 104 C180 106 205 58 344 83 S485 76 620 71" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 106 C180 100 205 66 344 85 S485 70 620 75" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 108 C180 94 205 74 344 87 S485 64 620 79" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 110 C180 88 205 82 344 89 S485 58 620 83" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 112 C180 82 205 90 344 91 S485 52 620 87" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 114 C180 76 205 98 344 93 S485 46 620 91" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 116 C180 70 205 106 344 95 S485 40 620 95" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 118 C180 64 205 114 344 97 S485 34 620 99" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 120 C180 58 205 122 344 99 S485 28 620 103" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 122 C180 52 205 130 344 101 S485 22 620 107" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 124 C180 46 205 138 344 103 S485 16 620 111" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 126 C180 40 205 146 344 105 S485 10 620 115" fill="none" stroke="url(#tsjwave)" opacity=".42"/></svg>
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+                        <h3 style="margin:0;">Synkroniseringsstatus</h3>
+                        <strong id="tsjProgressState" style="color:#00a4dc;" role="status">Klar</strong>
                     </div>
+                    <div id="tsjProgressSource" style="margin-top:8px; opacity:0.85;"></div>
+                    <div id="tsjProgressPhase" style="margin-top:6px; font-weight:600;"></div>
+                    <div id="tsjProgressTitle" style="margin-top:4px; overflow-wrap:anywhere; opacity:0.85;"></div>
+                    <div id="tsjProgressBarWrap" style="margin:16px 0 4px; display:none;">
+                        <div style="display:flex; justify-content:space-between; gap:12px;">
+                            <span id="tsjProgressBarLabel">Katalog</span>
+                            <strong id="tsjProgressPercent">0 %</strong>
+                        </div>
+                        <progress id="tsjProgressBar" max="100" value="0" style="width:100%; height:12px; accent-color:#00a4dc;"></progress>
+                    </div>
+                    <div class="stats" aria-label="Synkroniseringsstatistik">
+                        <div><div>Fundet</div><strong id="tsjProgressFound" style="font-size:1.55em;">0</strong></div>
+                        <div><div>Kontrolleret</div><strong id="tsjProgressChecked" style="font-size:1.55em;">0</strong></div>
+                        <div><div>Gyldige</div><strong id="tsjProgressValid" style="font-size:1.55em;color:#81c784;">0</strong></div>
+                        <div><div>Ugyldige / fejl</div><strong id="tsjProgressInvalid" style="font-size:1.55em;color:#ffb74d;">0</strong></div>
+                        <div><div>Nye titler</div><strong id="tsjProgressAdded" style="font-size:1.55em;">0</strong></div>
+                        <div><div>Fjernet</div><strong id="tsjProgressRemoved" style="font-size:1.55em;">0</strong></div>
+                    </div>
+                    <div id="tsjQuality"></div>
+                    <details id="tsjWorkerPanel" hidden>
+                        <summary id="tsjWorkerSummary">Workers</summary>
+                        <div id="tsjWorkerList"></div>
+                    </details><div id="tsjProgressBatch" style="margin-top:8px;"></div>
+                    <div id="tsjProgressNext" style="margin-top:4px; color:#ffb74d;"></div>
+                    <div id="tsjProgressMessage" style="margin-top:8px; overflow-wrap:anywhere;"></div>
+                    <div id="tsjProgressConnection" style="margin-top:4px; opacity:0.75;"></div>
+                    <details id="tsjProgressErrors" style="margin-top:10px;display:none;">
+                        <summary id="tsjProgressErrorSummary" style="cursor:pointer;color:#ff8a80;">Konkrete fejl</summary>
+                        <ul id="tsjProgressErrorList" style="overflow-wrap:anywhere; margin:8px 0;"></ul>
+                    </details>
+                </section>
+<div class="box"><div class="tr"><h2>Kilder <span class="count" id="tsjCount">0</span></h2><button id="tsjOpenAdd" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> Tilføj kilde</button></div>
+<div id="tsjEditor" hidden style="margin-top:20px"><h3 id="tsjEditorHeading">Tilføj ny lovlig kilde</h3>
+                <div id="tsjEditNotice" role="status"></div>
+                <div id="tsjEditWait"></div>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
+                    <div class="inputContainer" style="margin:0;">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewName">Navn (valgfrit)</label>
+                        <input id="tsjNewName" type="text" is="emby-input" placeholder="Udfyldes fra linket" />
+                    </div>
+                    <div class="inputContainer" style="margin:0;">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewUrl">Link eller ID</label>
+                        <input id="tsjNewUrl" type="text" is="emby-input" placeholder="https://www.dr.dk/drtv/kategorier/f" />
+                    </div>
+                    <div class="inputContainer" style="margin:0;">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewProvider">Adapter</label>
+                        <select id="tsjNewProvider" is="emby-select">
+                            <option value="auto">Auto-detekter</option>
+                            <option value="drtv">DR TV</option>
+                        </select>
+                    </div>
+                    <div class="inputContainer" style="margin:0;">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewContentType">Indholdstype</label>
+                        <select id="tsjNewContentType" is="emby-select">
+                            <option value="auto">Film + serier</option>
+                            <option value="movies">Kun film / enkeltprogrammer</option>
+                            <option value="series">Kun serier / episoder</option>
+                        </select>
+                    </div>
+                    <div class="inputContainer" style="margin:0;">
+                        <label class="inputLabel inputLabelUnfocused" for="tsjNewMax">Maks. titler</label>
+                        <input id="tsjNewMax" type="number" is="emby-input" min="0" value="0" />
+                    </div>
+                    <div>
+                        <button id="tsjAddSourceBtn" is="emby-button" type="button" class="raised button-submit">
+                            <span>Tilføj og synkroniser</span>
+                        </button>
+                        <button id="tsjCancelEdit" type="button" is="emby-button" class="raised" style="display:none">Annuller</button>
+                    </div>
+                </div>
 
-                    <p style="opacity:0.85; margin-top:0;">
-                        Indsæt links til lovlige videoudbydere (pt. DR TV kategorier, serier eller enkeltprogrammer). Plugin'et scraper cover, titel, beskrivelse og undertekster til en mappe, Jellyfin læser som bibliotek, og sender afspilningen videre direkte fra originalkilden via HLS eller HTTP 302.
-                    </p>
-
-                    <div id="tsjStatus" style="display:none; padding:10px 14px; border-radius:6px; margin-bottom:16px; background:rgba(255,255,255,0.08);"></div>
-
-                    <div class="inputContainer">
+                </div><div id="tsjSourcesList"></div></div></div>
+<div class="box" data-view="1" hidden><h2>Bibliotek</h2>
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0">
+                    <button is="emby-button" type="button" class="raised tsj-action" data-mode="metadata">Opdater alle metadata</button>
+<button is="emby-button" type="button" class="raised tsj-action" data-mode="missing">Udfyld manglende metadata</button>
+<button is="emby-button" type="button" class="raised tsj-action" data-mode="quality">Opdater streamkvalitet</button>
+<button is="emby-button" type="button" class="raised tsj-action" data-mode="new">Scan efter nye titler</button>
+                    </div>
+                    <div class="fieldDescription">Gælder aktive kilder. Mangelsøgning kontrollerer titel, beskrivelse, år og genre. Gem indstillinger først.</div>
+                    <h3>Gem en hel video</h3>
+                    <p>Søg blandt registrerede titler. Kun for videoer, du har ret til at gemme. Lokale MKV-filer placeres under Gemte videoer i biblioteksmappen og bevares ved oprydning.</p>
+                    <input type="search" is="emby-input" id="tsjSearchVideo" aria-label="Søg på titel" placeholder="Mindst to tegn" />
+                    <button is="emby-button" type="button" class="raised" id="tsjFindVideo">Søg</button>
+                    <select id="tsjVideoChoice" is="emby-select" aria-label="Vælg video"></select>
+                    <button is="emby-button" type="button" class="raised tsj-action" data-mode="download">Gem video i bibliotek</button>
+                    <div id="tsjSearchInfo" role="status"></div>
+                </div>
+<div class="box" data-view="2" hidden><div class="tone"><h2>Kategorier</h2></div><button type="button" class="raised" is="emby-button" id="tsjFetchCats">Hent DR-kategorier</button>
+                        <div>Afkryds kategorier, du vil udelukke fra alle DR-kilder. Vælg Gem kategorier. Automatisk oprydning kan fjerne disse titler ved næste fulde synkronisering.</div>
+                        <div id="tsjCats" style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0"></div>
+                        <div id="tsjCatInfo" role="status"></div>
+<button type="button" class="primary" id="tsjSaveCats">Gem kategorier</button></div>
+<form data-view="3" hidden id="tsjSettingsForm" class="box"><h2>Indstillinger</h2><div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="tsjServerUrl">Jellyfin-serverens URL (bruges til bedste HLS og 302-redirect)</label>
                         <input id="tsjServerUrl" type="text" is="emby-input" placeholder="http://din-jellyfin-server:8096" />
                         <div class="fieldDescription">Brug IP eller domæne som TV og telefoner kan nå – undgå localhost/127.0.0.1. Kræves til bedste HLS-kvalitet eller ved viderestilling.</div>
@@ -94,11 +275,7 @@
                         <div class="fieldDescription">Kræver en Jellyfin-server-URL, som serveren selv kan nå. Har forrang over direkte links. Hvis kvaliteten ikke kan aflæses, bruges normal HLS. Kbps er den annoncerede båndbredde.</div>
                     </div>
                     <div>
-                        <button type="button" class="raised" is="emby-button" id="tsjFetchCats">Hent DR-kategorier</button>
-                        <div>Afkryds kategorier, du vil udelukke fra alle DR-kilder. Gem indstillinger. Automatisk oprydning kan fjerne disse titler ved næste fulde synkronisering.</div>
-                        <div id="tsjCats" style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0"></div>
-                        <div id="tsjCatInfo" role="status"></div>
-                    </div>
+                                            </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label class="emby-checkbox-label">
                             <input id="tsjTriggerScan" type="checkbox" is="emby-checkbox" />
@@ -157,112 +334,8 @@
                         <button is="emby-button" type="submit" class="raised button-submit">
                             <span>Gem indstillinger</span>
                         </button>
-                        <button id="tsjSyncAllBtn" is="emby-button" type="button" class="raised button-accent">
-                            <span>Synkroniser alle nu</span>
-                        </button>
-                        <button id="tsjRefreshBtn" is="emby-button" type="button" class="raised">
-                            <span>Opdater status</span>
-                        </button>
-                    </div>
-                </form>
-
-                <hr style="opacity:0.2; margin:20px 0;" />
-
-                <details style="margin:18px 0">
-                    <summary style="cursor:pointer">Opdater bibliotek og gem videoer</summary>
-                    <div style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0">
-                    <button is="emby-button" type="button" class="raised tsj-action" data-mode="metadata">Opdater alle metadata</button>
-<button is="emby-button" type="button" class="raised tsj-action" data-mode="missing">Udfyld manglende metadata</button>
-<button is="emby-button" type="button" class="raised tsj-action" data-mode="quality">Opdater streamkvalitet</button>
-<button is="emby-button" type="button" class="raised tsj-action" data-mode="new">Scan efter nye titler</button>
-                    </div>
-                    <div class="fieldDescription">Gælder aktive kilder. Mangelsøgning kontrollerer titel, beskrivelse, år og genre. Gem indstillinger først.</div>
-                    <h3>Gem en hel video</h3>
-                    <p>Søg blandt registrerede titler. Kun for videoer, du har ret til at gemme. Lokale MKV-filer placeres under Gemte videoer i biblioteksmappen og bevares ved oprydning.</p>
-                    <input type="search" is="emby-input" id="tsjSearchVideo" aria-label="Søg på titel" placeholder="Mindst to tegn" />
-                    <button is="emby-button" type="button" class="raised" id="tsjFindVideo">Søg</button>
-                    <select id="tsjVideoChoice" is="emby-select" aria-label="Vælg video"></select>
-                    <button is="emby-button" type="button" class="raised tsj-action" data-mode="download">Gem video i bibliotek</button>
-                    <div id="tsjSearchInfo" role="status"></div>
-                </details>
-                <h3 id="tsjEditorHeading">Tilføj ny lovlig kilde</h3>
-                <div id="tsjEditNotice" role="status"></div>
-                <div id="tsjEditWait"></div>
-                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; align-items:end; margin-bottom:24px;">
-                    <div class="inputContainer" style="margin:0;">
-                        <label class="inputLabel inputLabelUnfocused" for="tsjNewName">Navn (valgfrit)</label>
-                        <input id="tsjNewName" type="text" is="emby-input" placeholder="Udfyldes fra linket" />
-                    </div>
-                    <div class="inputContainer" style="margin:0;">
-                        <label class="inputLabel inputLabelUnfocused" for="tsjNewUrl">Link eller ID</label>
-                        <input id="tsjNewUrl" type="text" is="emby-input" placeholder="https://www.dr.dk/drtv/kategorier/f" />
-                    </div>
-                    <div class="inputContainer" style="margin:0;">
-                        <label class="inputLabel inputLabelUnfocused" for="tsjNewProvider">Adapter</label>
-                        <select id="tsjNewProvider" is="emby-select">
-                            <option value="auto">Auto-detekter</option>
-                            <option value="drtv">DR TV</option>
-                        </select>
-                    </div>
-                    <div class="inputContainer" style="margin:0;">
-                        <label class="inputLabel inputLabelUnfocused" for="tsjNewContentType">Indholdstype</label>
-                        <select id="tsjNewContentType" is="emby-select">
-                            <option value="auto">Film + serier</option>
-                            <option value="movies">Kun film / enkeltprogrammer</option>
-                            <option value="series">Kun serier / episoder</option>
-                        </select>
-                    </div>
-                    <div class="inputContainer" style="margin:0;">
-                        <label class="inputLabel inputLabelUnfocused" for="tsjNewMax">Maks. titler</label>
-                        <input id="tsjNewMax" type="number" is="emby-input" min="0" value="0" />
-                    </div>
-                    <div>
-                        <button id="tsjAddSourceBtn" is="emby-button" type="button" class="raised button-submit">
-                            <span>Tilføj og synkroniser</span>
-                        </button>
-                        <button id="tsjCancelEdit" type="button" is="emby-button" class="raised" style="display:none">Annuller</button>
-                    </div>
-                </div>
-
-                <section id="tsjProgressPanel" style="display:none; padding:16px; margin:16px 0; border-radius:8px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.12);" aria-label="Synkroniseringsstatus">
-                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
-                        <h3 style="margin:0;">Synkroniseringsstatus</h3>
-                        <strong id="tsjProgressState" style="color:#00a4dc;" role="status">Klar</strong>
-                    </div>
-                    <div id="tsjProgressSource" style="margin-top:8px; opacity:0.85;"></div>
-                    <div id="tsjProgressPhase" style="margin-top:6px; font-weight:600;"></div>
-                    <div id="tsjProgressTitle" style="margin-top:4px; overflow-wrap:anywhere; opacity:0.85;"></div>
-                    <div id="tsjProgressBarWrap" style="margin:16px 0 4px; display:none;">
-                        <div style="display:flex; justify-content:space-between; gap:12px;">
-                            <span id="tsjProgressBarLabel">Katalog</span>
-                            <strong id="tsjProgressPercent">0 %</strong>
-                        </div>
-                        <progress id="tsjProgressBar" max="100" value="0" style="width:100%; height:12px; accent-color:#00a4dc;"></progress>
-                    </div>
-                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:8px; margin:14px 0;">
-                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Fundet</div><strong id="tsjProgressFound" style="font-size:1.55em;">0</strong></div>
-                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Kontrolleret</div><strong id="tsjProgressChecked" style="font-size:1.55em;">0</strong></div>
-                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Gyldige</div><strong id="tsjProgressValid" style="font-size:1.55em;color:#81c784;">0</strong></div>
-                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Ugyldige/fejl (runde)</div><strong id="tsjProgressInvalid" style="font-size:1.55em;color:#ffb74d;">0</strong></div>
-                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Nye (runde)</div><strong id="tsjProgressAdded" style="font-size:1.55em;">0</strong></div>
-                        <div style="background:rgba(255,255,255,0.05);padding:10px;border-radius:5px;"><div>Fjernet (runde)</div><strong id="tsjProgressRemoved" style="font-size:1.55em;">0</strong></div>
-                    </div>
-                    <div id="tsjQuality"></div><div id="tsjProgressBatch" style="margin-top:8px;"></div>
-                    <div id="tsjProgressNext" style="margin-top:4px; color:#ffb74d;"></div>
-                    <div id="tsjProgressMessage" style="margin-top:8px; overflow-wrap:anywhere;"></div>
-                    <div id="tsjProgressConnection" style="margin-top:4px; opacity:0.75;"></div>
-                    <details id="tsjProgressErrors" style="margin-top:10px;display:none;">
-                        <summary id="tsjProgressErrorSummary" style="cursor:pointer;color:#ff8a80;">Konkrete fejl</summary>
-                        <ul id="tsjProgressErrorList" style="overflow-wrap:anywhere; margin:8px 0;"></ul>
-                    </details>
-                </section>
-
-                <h3>Aktive kilder og status</h3>
-                <div id="tsjSourcesList"></div>
-            </div>
-        </div>
-
-        <script type="text/javascript">
+                        </div></form></div></div>
+<script type="text/javascript">
             (function () {
                 const pluginId = "7c4a9e21-8d3b-4f6a-9c52-1b8e4d7a0f31";
                 const page = document.querySelector("#TinyOnlineSourceJellyConfigPage");
@@ -293,6 +366,7 @@
                 }
 
                 function openEditor(src) {
+                    el("tsjEditor").hidden = !src;
                     editing = src ? { id: src.Id, original: sourceFields(src) } : null;
                     const fields = sourceFields(src || {});
                     el("tsjNewName").value = fields.Name;
@@ -353,15 +427,29 @@
                     syncBusy = value;
                     const disabled = value || syncStarting || savingEdit;
                     el("tsjEditWait").textContent = editing && (value || syncStarting) ? "Du kan gemme, når synkroniseringen er færdig." : "";
-                    page.querySelectorAll(".tsj-edit-one, #tsjCancelEdit, #tsjNewName, #tsjNewUrl, #tsjNewProvider, #tsjNewContentType, #tsjNewMax")
+                    page.querySelectorAll("#tsjOpenAdd, .tsj-edit-one, #tsjCancelEdit, #tsjNewName, #tsjNewUrl, #tsjNewProvider, #tsjNewContentType, #tsjNewMax")
                         .forEach(control => { control.disabled = savingEdit; });
-                    page.querySelectorAll("#tsjSyncAllBtn, .tsj-action, .tsj-sync-one, .tsj-toggle-one, .tsj-delete-one, #tsjAddSourceBtn, #tsjSettingsForm button[type=submit], #tsjDrtvTestLoginBtn, #tsjDrtvClearTokensBtn")
+                    page.querySelectorAll("#tsjSaveCats, #tsjSyncAllBtn, .tsj-action, .tsj-sync-one, .tsj-toggle-one, .tsj-delete-one, #tsjAddSourceBtn, #tsjSettingsForm button[type=submit], #tsjDrtvTestLoginBtn, #tsjDrtvClearTokensBtn")
                         .forEach(button => { button.disabled = disabled; });
                 }
 
                 function renderProgress(snapshot) {
                     const get = (key, fallback = "") => prop(snapshot, key, fallback);
                     const running = !!get("IsRunning", false);
+                    const workers = get("Workers", []);
+                    const showWorkers = running && Array.isArray(workers) && workers.length > 0;
+                    el("tsjWorkerPanel").hidden = !showWorkers;
+                    if (showWorkers) {
+                        el("tsjWorkerSummary").textContent = "Aktive workers " + workers.filter(Boolean).length + "/" + workers.length +
+                            " · Afventer skrivning " + fmt(get("QueuedFiles"));
+                        const list = el("tsjWorkerList");
+                        list.replaceChildren(...workers.map((activity, index) => {
+                            const row = document.createElement("div");
+                            row.className = activity ? "activeJob" : "";
+                            row.textContent = "Worker " + (index + 1) + " · " + (activity || "Ledig");
+                            return row;
+                        }));
+                    }
                     const completed = !!get("HasCompleted", false);
                     const waiting = !!get("PartialSyncScheduled", false);
                     const ok = !!get("Success", true);
@@ -504,6 +592,7 @@
                 function renderSources() {
                     const container = page.querySelector("#tsjSourcesList");
                     const sources = (currentConfig && currentConfig.Sources) || [];
+                    el("tsjCount").textContent = sources.length;
                     if (sources.length === 0) {
                         container.innerHTML = "<p style='opacity:0.75;'>Ingen kilder tilføjet endnu.</p>";
                         return;
@@ -525,36 +614,25 @@
                         const toggleLabel = src.Enabled ? "Sæt på pause" : "Aktivér";
                         const filterLabel = formatFilterLabel(src.ContentFilter || "auto");
 
-                        return (
-                            "<div style='padding:12px 14px; margin-bottom:10px; border-radius:6px; background:rgba(255,255,255,0.06);'>" +
-                                "<div style='display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; align-items:center;'>" +
-                                    "<div>" +
-                                        "<strong>" + escapeHtml(src.Name) + "</strong> " +
-                                        "<span style='opacity:0.75; font-size:0.88em;'>[" + escapeHtml(src.Provider) + " | " + filterLabel + " | " + stateLabel + " | maks. " + (src.MaxItems > 0 ? src.MaxItems : "Alle") + "]</span>" +
-                                        "<div style='opacity:0.8; font-size:0.9em; word-break:break-all;'>" + escapeHtml(src.Url) + "</div>" +
-                                        "<div style='margin-top:4px; font-size:0.9em;'>" +
-                                            "Gyldige: <strong>" + (src.ValidCount || 0) + "</strong> | " +
-                                            "Tilføjet: <strong>" + (src.AddedCount || 0) + "</strong> | " +
-                                            "Ugyldige: <strong>" + (src.InvalidCount || 0) + "</strong> | " +
-                                            "Fjernet: <strong>" + (src.RemovedCount || 0) + "</strong> | " +
-                                            "Sidst synkroniseret: " + lastSync + nextPartial +
-                                        "<br>Bedste variant valgt: " + fmt(src.QualityCount) + " · 1080p eller højere: " + fmt(src.FullHdCount) + " · 720–1079p: " + fmt(src.HdCount) + " · Seneste: " + escapeHtml(src.LastQuality || "–") +
-                                        (src.MetadataStatus ? "<div>Lokale metadata · " + escapeHtml(src.MetadataStatus) + "</div>" : "") +
-                                        ((src.RecentQuality || []).length ? "<details><summary>Seneste valgte streams</summary>" + src.RecentQuality.map(x => escapeHtml(x)).join("<br>") + "</details>" : "") +
-                                        ((src.FoundCategories || []).length ? "<div>Kategorilinks fundet i kilden · " + escapeHtml(src.FoundCategories.join(", ")) + "</div>" : "") +
-                                        "</div>" +
-                                        errorBox +
-                                        details +
-                                    "</div>" +
-                                    "<div style='display:flex; flex-wrap:wrap; gap:8px;'>" +
-                                        "<button is='emby-button' type='button' class='raised tsj-edit-one' data-id='" + escapeHtml(src.Id) + "'><span>Rediger</span></button>" +
-                                        "<button is='emby-button' type='button' class='raised tsj-sync-one' data-id='" + escapeHtml(src.Id) + "'><span>Synkroniser</span></button>" +
-                                        "<button is='emby-button' type='button' class='raised tsj-toggle-one' data-id='" + escapeHtml(src.Id) + "'><span>" + toggleLabel + "</span></button>" +
-                                        "<button is='emby-button' type='button' class='raised tsj-delete-one' data-id='" + escapeHtml(src.Id) + "' style='background:#b71c1c; color:#fff;'><span>Slet</span></button>" +
-                                    "</div>" +
-                                "</div>" +
-                            "</div>"
-                        );
+                        const id = escapeHtml(src.Id).replace(/"/g, "&quot;");
+                        const btn = (action, label) => '<button type="button" class="tsj-' + action + '-one" data-id="' + id + '">' + label + '</button>';
+                        return `<div class="source"><div class="srcSummary">
+                            <div class="brand"><div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4"/></svg></div><div><b>${escapeHtml(src.Name)}</b><small>${escapeHtml(src.Url)}</small></div></div>
+                            <span class="pill ${src.Enabled ? "" : "off"}">${stateLabel}</span>
+                            <div><small>Gyldige</small><b>${fmt(src.ValidCount)}</b></div>
+                            <div><small>1080p+</small><b>${fmt(src.FullHdCount)}</b></div>
+                            ${btn("edit","Rediger")}
+                        </div>${errorBox}
+                        <details><summary>Detaljer og handlinger</summary>
+                            <div class="btns">${btn("sync","Synkroniser")}${btn("toggle",toggleLabel)}${btn("delete","Slet kilde")}</div>
+                            <div>${escapeHtml(src.Provider)} · ${filterLabel} · Maks. ${src.MaxItems > 0 ? fmt(src.MaxItems) : "alle"} · Sidst synkroniseret ${lastSync}${nextPartial}</div>
+                            <div>Nye ${fmt(src.AddedCount)} · Ugyldige ${fmt(src.InvalidCount)} · Fjernet ${fmt(src.RemovedCount)}</div>
+                            <div>Bedste variant valgt ${fmt(src.QualityCount)} · 720–1079p ${fmt(src.HdCount)} · Seneste ${escapeHtml(src.LastQuality || "–")}</div>
+                            <div>${escapeHtml(src.MetadataStatus || "")}</div>
+                            <div>${(src.FoundCategories || []).map(x => escapeHtml(x)).join(" · ")}</div>
+                            ${src.RecentQuality?.length ? "<details><summary>Seneste valgte streams</summary>" + src.RecentQuality.map(x => escapeHtml(x)).join("<br>") + "</details>" : ""}
+                            ${details}
+                        </details></div>`;
                     }).join("");
 
                     container.innerHTML = rows;
@@ -574,8 +652,7 @@
                     currentConfig.CatalogIntervalHours = Math.max(0, Math.min(8760, parseInt(el("tsjHours").value, 10) || 0));
                     for (const key of ["ExtendedMetadata","IncludePeople","DownloadCovers","DownloadBackgrounds","DownloadExtras","UpdateNfo","PreserveFields"]) currentConfig[key] = el("tsj"+key).checked;
                     currentConfig.PreferBestHls = el("tsjBest").checked;
-                    currentConfig.KnownCategories = Array.from(el("tsjCats").querySelectorAll("input"), x => x.value);
-                    currentConfig.ExcludedCategories = excluded();
+
                     currentConfig.DrtvEmail = page.querySelector("#tsjDrtvEmail").value.trim();
                     currentConfig.DrtvPassword = page.querySelector("#tsjDrtvPassword").value;
                     currentConfig.DrtvAccessToken = page.querySelector("#tsjDrtvAccessToken").value.trim();
@@ -664,6 +741,7 @@
                     const endpoint = mode ? "TinyOnlineSource/Action/" + mode : sourceId
                         ? "TinyOnlineSource/StartSync/" + encodeURIComponent(sourceId)
                         : "TinyOnlineSource/StartSync";
+                    page.querySelector('[data-tab="0"]').click();
                     syncStarting = true;
                     setSyncBusy(true);
                     el("tsjProgressPanel").style.display = "block";
@@ -694,6 +772,34 @@
                 function bindEvents() {
                     if (initialized) return;
                     initialized = true;
+                    function view(tab) {
+                        page.querySelectorAll("[data-view]").forEach(v => v.hidden = v.dataset.view !== tab);
+                        page.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === tab)));
+                    }
+                    page.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => view(b.dataset.tab)));
+                    view("0");
+                    el("tsjSaveCats").addEventListener("click", async () => {
+                        if (syncBusy || syncStarting || savingEdit) return;
+                        savingEdit = true;
+                        setSyncBusy(false);
+                        try {
+                            const fresh = await ApiClient.getPluginConfiguration(pluginId);
+                            if (syncBusy || syncStarting) return setStatus("Vent til synkroniseringen er afsluttet.", true);
+                            fresh.KnownCategories = Array.from(el("tsjCats").querySelectorAll("input"), x => x.value);
+                            fresh.ExcludedCategories = excluded();
+                            await ApiClient.updatePluginConfiguration(pluginId, fresh);
+                            currentConfig = fresh;
+                            setStatus("Kategorier gemt. Ændringerne gælder fra næste synkronisering.",false);
+                        } catch { setStatus("Kunne ikke gemme kategorier.",true); }
+                        finally { savingEdit = false; setSyncBusy(syncBusy); }
+                    });
+                    el("tsjOpenAdd").addEventListener("click", () => {
+                        if (savingEdit) return;
+                        openEditor(null);
+                        el("tsjEditor").hidden = false;
+                        el("tsjCancelEdit").style.display = "";
+                        el("tsjNewUrl").focus();
+                    });
                     el("tsjFindVideo").addEventListener("click", async () => {
                         const q = el("tsjSearchVideo").value.trim();
                         const info = el("tsjSearchInfo");
@@ -828,8 +934,10 @@
 
                         page.querySelector("#tsjNewName").value = "";
                         page.querySelector("#tsjNewUrl").value = "";
+                        el("tsjEditor").hidden = true;
                         saveConfig("Kilden '" + name + "' er tilføjet og gemt.", false).then(() => triggerSync(newId)).catch(() => {
                             currentConfig.Sources = currentConfig.Sources.filter(s => s.Id !== newId);
+                            el("tsjEditor").hidden = false;
                             el("tsjNewUrl").value = url;
                         });
                     });

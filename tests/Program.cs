@@ -34,7 +34,13 @@ try
     File.WriteAllText(Path.Combine(Path.GetDirectoryName(stale)!, "manual.mp4"), "keep");
     var uncertain = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[44]"));
     var expired = Directory.GetFiles(root, "*.strm", SearchOption.AllDirectories).Single(x => x.Contains("[45]"));
-    var category = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, default);
+    var workerEvents = new System.Collections.Concurrent.ConcurrentQueue<(int Slot,string Activity)>();
+    var category = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, null, default,
+        onWorker: (slot,activity) => workerEvents.Enqueue((slot,activity)));
+    Assert(workerEvents.Count(e => e.Activity.StartsWith("Metadata")) == 3 &&
+        workerEvents.Count(e => e.Activity.StartsWith("Stream")) == 3 &&
+        workerEvents.Select(e => e.Slot).Distinct().Count() == 2 &&
+        workerEvents.GroupBy(e => e.Slot).All(g => g.Last().Activity.Length == 0), "Live worker status did not reset");
     Assert(category.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] { "81", "82", "83" }), "Category discovery failed");
     Assert(fake.Peak == 2, "Expected two concurrent workers");
     Assert(category.ValidItems.Single(x => x.ItemId == "81").IsNews == true, "Missing news membership");

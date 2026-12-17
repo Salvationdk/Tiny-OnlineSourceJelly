@@ -29,6 +29,8 @@ public class SyncResultDto
 
 public class SyncProgressSnapshot
 {
+    public string[] Workers { get; set; } = Array.Empty<string>();
+    public int QueuedFiles { get; set; }
     public string Quality { get; set; } = "";
     public bool IsRunning { get; set; }
 
@@ -193,6 +195,8 @@ public static partial class SyncService
 
             return new SyncProgressSnapshot
             {
+                Workers = CurrentProgress.Workers.ToArray(),
+                QueuedFiles = CurrentProgress.QueuedFiles,
                 Quality = CurrentProgress.Quality,
                 IsRunning = CurrentProgress.IsRunning,
                 HasCompleted = CurrentProgress.HasCompleted,
@@ -510,11 +514,17 @@ public static partial class SyncService
                     {
                         var baseValid = result.TotalValid;
                         var baseInvalid = totalInvalidOverall;
+                        UpdateProgress(p =>
+                        {
+                            p.Workers = Enumerable.Repeat(string.Empty, Math.Clamp(config.WorkerCount, 1, 4)).ToArray();
+                            p.QueuedFiles = 0;
+                        });
                         var files = System.Threading.Channels.Channel.CreateUnbounded<MediaItemInfo>();
                         var writer = LibraryExporter.SyncSourceAsync(config.OutputDirectory, serverBaseUrl, source,
                             new List<MediaItemInfo>(), config.SeparateMoviesAndSeriesFolders, false, true,
                             SharedHttp, cancellationToken, onProgress: (done, _, title, added, _) => UpdateProgress(p =>
                             {
+                                p.QueuedFiles = Math.Max(0, p.QueuedFiles - (done - p.ExportedItems));
                                 p.ExportedItems = done;
                                 if (p.IsExporting) p.CurrentItemTitle = title;
                                 p.TotalAdded = result.TotalAdded + added;
@@ -549,10 +559,14 @@ public static partial class SyncService
                             },
                             cancellationToken, item =>
                             {
+                                UpdateProgress(p => p.QueuedFiles++);
                                 files.Writer.TryWrite(item);
                                 if (item.Height > 0)
                                     UpdateProgress(p => p.Quality = $"{item.Title} · {item.Height}p · {item.Kbps} kbps");
-                            }).ConfigureAwait(false);
+                            }, onWorker: (slot, activity) => UpdateProgress(p =>
+                            {
+                                if (slot < p.Workers.Length) p.Workers[slot] = activity;
+                            })).ConfigureAwait(false);
                             UpdateProgress(p =>
                             {
                                 p.IsExporting = true;
@@ -563,7 +577,8 @@ public static partial class SyncService
                         finally
                         {
                             files.Writer.TryComplete();
-                            streamed = await writer.ConfigureAwait(false);
+                            try { streamed = await writer.ConfigureAwait(false); }
+                            finally { UpdateProgress(p => { p.Workers = Array.Empty<string>(); p.QueuedFiles = 0; }); }
                         }
                     }
                     else

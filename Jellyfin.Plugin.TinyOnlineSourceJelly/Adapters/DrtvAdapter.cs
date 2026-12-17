@@ -177,7 +177,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         HttpClient http,
         Action<ScrapeProgressUpdate>? onProgress,
         CancellationToken cancellationToken,
-        Action<MediaItemInfo>? onReady = null, IEnumerable<string>? knownIds = null)
+        Action<MediaItemInfo>? onReady = null, IEnumerable<string>? knownIds = null,
+        Action<int, string>? onWorker = null)
     {
         var result = new ScrapeResult();
         var cfg = Plugin.Instance?.Configuration;
@@ -282,11 +283,14 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         {
             try
             {
+                onWorker?.Invoke(slot, "Metadata · " + candidate.Id);
                 var metadata = await FetchItemMetadataAsync(candidate, seriesByWorker[slot], seasonsByWorker[slot], http, cancellationToken).ConfigureAwait(false);
                 if (metadata == null || !MatchesContentFilter(metadata.Kind, contentFilter)) return (metadata, null, null);
+                onWorker?.Invoke(slot, "Stream · " + metadata.Title);
                 var resolved = await ResolveStreamAsync(candidate.Id, http, cancellationToken).ConfigureAwait(false);
                 if (resolved.Success && cfg?.PreferBestHls == true && !string.IsNullOrWhiteSpace(cfg.ServerBaseUrl))
                 {
+                    onWorker?.Invoke(slot, "Kvalitet · " + metadata.Title);
                     var best = await BestHls.ReadAsync(resolved.StreamUrl, http, IsAllowedStreamHost, cancellationToken).ConfigureAwait(false);
                     if (best != null) { metadata.Height = best.Height; metadata.Kbps = best.Kbps; }
                 }
@@ -296,6 +300,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             {
                 return (null, null, ex is OperationCanceledException ? new SourceRateLimitException("DR-opslag fik timeout", defaultDelay, ex) : ex);
             }
+            finally { onWorker?.Invoke(slot, string.Empty); }
         }
         var newsTask = NewsAsync();
         async Task ConsumeAsync()
