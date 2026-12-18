@@ -102,6 +102,11 @@ public class TinyOnlineSourceController : ControllerBase
         return Ok(result);
     }
 
+    [HttpGet("HdfCatalog")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> HdfMovies([FromQuery] bool refresh, CancellationToken cancellationToken) =>
+        Ok(await HdfCatalog.ReadAsync(refresh,cancellationToken).ConfigureAwait(false));
+
     [HttpGet("Registered")]
     [Authorize(Policy = "RequiresElevation")]
     public IActionResult Registered([FromQuery] string q)

@@ -195,6 +195,14 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     <select id="tsjVideoChoice" is="emby-select" aria-label="Vælg video"></select>
                     <button is="emby-button" type="button" class="raised tsj-action" data-mode="download">Gem video i bibliotek</button>
                     <div id="tsjSearchInfo" role="status"></div>
+                    <details id="tsjHdf" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
+                        <summary>HDFMovies · Filmoversigt</summary>
+                        <p>Titler fra HDFMovies’ forside. Afspilning er ikke verificeret. Ingen film føjes til Jellyfins afspilningsbibliotek herfra.</p>
+                        <button type="button" id="tsjHdfReload">Opdater oversigt</button>
+                        <input type="search" id="tsjHdfSearch" placeholder="Søg blandt film fra HDFMovies" aria-label="Søg i HDFMovies" />
+                        <div id="tsjHdfStatus" role="status"></div>
+                        <ul id="tsjHdfList" style="max-height:28em;overflow:auto;line-height:2"></ul>
+                    </details>
                 </div>
 <div class="box" data-view="2" hidden><div class="tone"><h2>Kategorier</h2></div><button type="button" class="raised" is="emby-button" id="tsjFetchCats">Hent DR-kategorier</button>
                         <div>Afkryds kategorier, du vil udelukke fra alle DR-kilder. Vælg Gem kategorier. Automatisk oprydning kan fjerne disse titler ved næste fulde synkronisering.</div>
@@ -788,6 +796,37 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                 function bindEvents() {
                     if (initialized) return;
                     initialized = true;
+                    let movies = [], latest = "", loadingHdf = false;
+                    function filterHdf() {
+                        const query = el("tsjHdfSearch").value.trim().toLowerCase();
+                        const filtered = movies.filter(x => x.toLowerCase().includes(query));
+                        el("tsjHdfList").replaceChildren(...filtered.map(title => {
+                            const li = document.createElement("li");
+                            li.textContent = title;
+                            return li;
+                        }));
+                        el("tsjHdfStatus").textContent = filtered.length + " af " + movies.length + " titler · " + latest;
+                    }
+                    async function loadHdf(refresh) {
+                        if (loadingHdf) return;
+                        loadingHdf = true;
+                        el("tsjHdfReload").disabled = true;
+                        el("tsjHdfStatus").textContent = "Henter filmoversigt…";
+                        try {
+                            const res = await ApiClient.ajax({type:"GET", url:ApiClient.getUrl("TinyOnlineSource/HdfCatalog",{refresh}), dataType:"json"});
+                            movies = prop(res,"Movies",[]).map(x => prop(x,"Title","")).filter(Boolean);
+                            const date = prop(res,"Updated","");
+                            latest = prop(res,"Warning","") + (date ? " Opdateret " + new Date(date).toLocaleString("da-DK") : "");
+                        } catch { latest = "Kunne ikke hente HDFMovies."; }
+                        finally {
+                            loadingHdf = false;
+                            el("tsjHdfReload").disabled = false;
+                            filterHdf();
+                        }
+                    }
+                    el("tsjHdf").addEventListener("toggle", () => { if (el("tsjHdf").open) loadHdf(false); });
+                    el("tsjHdfReload").addEventListener("click", () => loadHdf(true));
+                    el("tsjHdfSearch").addEventListener("input",filterHdf);
                     function view(tab) {
                         page.querySelectorAll("[data-view]").forEach(v => v.hidden = v.dataset.view !== tab);
                         page.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === tab)));
@@ -919,6 +958,13 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                             return;
                         }
 
+                        if (/^https:\/\/hdfmovies\.com(?:\/home-fmovies)?\/?$/i.test(url)) {
+                            if (editing) { el("tsjEditNotice").textContent = "Åbn HDFMovies under Bibliotek. Den eksisterende kilde er uændret."; return; }
+                            view("1");
+                            el("tsjHdf").open = true;
+                            el("tsjHdf").scrollIntoView({block:"center"});
+                            return;
+                        }
                         if (!name) name = "DR TV " + (url.split(/[?#]/)[0].replace(/\/+$/, "").split("/").pop() || "Katalog").replace(/-/g," ");
                         if (editing) return saveEdit({Name:name, Url:url, Provider:provider, ContentFilter:contentFilter, MaxItems:maxItems});
                         const existing = currentConfig.Sources.find(s => s.Url === url && (s.ContentFilter || "auto") === contentFilter);

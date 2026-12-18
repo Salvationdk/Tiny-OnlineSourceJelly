@@ -13,6 +13,15 @@ static void Assert(bool condition, string message)
 // The Jellyfin page loader may interpret JavaScript interpolation as localization.
 var configPage = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "configPage.html"));
 Assert(!configPage.Contains("$" + "{", StringComparison.Ordinal), "Avoid localization tokens inside the plugin page");
+var catalogFilms = HdfCatalog.Parse("""
+    <a href="/movies/dune-part-three-F1170608S/">Dune: Part Three <span>FILME</span></a>
+    <a href="/movies/dune-part-three-F1170608S/">Watch Movie</a>
+    <a href="https://hdfmovies.com/movies/spider-man-brand-new-day-F969681S/"><img src="photo"></a>
+    <a href="https://example.org/movies/other-F550S/">Other</a>
+    <script><a href="/movies/fake-F123S/">Fake</a></script>
+    <a href="/tv/series-F123S/">TV</a>
+    """);
+Assert(catalogFilms.Length == 2 && catalogFilms[0].Title == "Dune: Part Three" && catalogFilms[1].Id == "969681", "HDF catalog parsing");
 var root = Path.Combine(Path.GetTempPath(), "tiny-tests-" + Guid.NewGuid());
 Directory.CreateDirectory(root);
 try

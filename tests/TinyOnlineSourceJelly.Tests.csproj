@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/HdfCatalog.cs" Link="HdfCatalog.cs" />
     <None Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Configuration/configPage.html" Link="configPage.html" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/SourceMetadata.cs" Link="SourceMetadata.cs" />
     <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/BestHls.cs" Link="BestHls.cs" />
