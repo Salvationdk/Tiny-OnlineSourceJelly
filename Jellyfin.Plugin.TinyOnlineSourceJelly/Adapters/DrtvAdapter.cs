@@ -1565,7 +1565,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
         }
 
-        void AddPlayable(string? id, MediaItemKind kind, SeriesMeta? parentSeries, int? seasonNumber, int? episodeNumber)
+        void AddPlayable(string? id, MediaItemKind kind, SeriesMeta? parentSeries, int? seasonNumber, int? episodeNumber, JsonElement card)
         {
             if (string.IsNullOrWhiteSpace(id) || !SafeItemIdRegex.IsMatch(id))
             {
@@ -1579,7 +1579,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
             if (items.Count < maxItems && seenIds.Add(id))
             {
-                items.Add(new DiscoveredItem(id, kind, parentSeries, seasonNumber, episodeNumber));
+                items.Add(new DiscoveredItem(id, kind, parentSeries, seasonNumber, episodeNumber)
+                {
+                    Card = onItem == null ? null : SourceMetadata.Read(card)
+                });
                 onItem?.Invoke(items[^1]);
                 onDiscovery?.Invoke("Indekserer katalog...", items.Count);
             }
@@ -1852,7 +1855,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         string contentFilter,
         SeriesMeta? parentSeries,
         int? parentSeasonNumber,
-        Action<string?, MediaItemKind, SeriesMeta?, int?, int?> addPlayable,
+        Action<string?, MediaItemKind, SeriesMeta?, int?, int?, JsonElement> addPlayable,
         List<ContainerRef> containerQueue)
     {
         if (item.ValueKind != JsonValueKind.Object)
@@ -1869,13 +1872,13 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
         if (type is "program" or "movie" or "film" or "programme")
         {
-            addPlayable(id, MediaItemKind.Movie, null, null, null);
+            addPlayable(id, MediaItemKind.Movie, null, null, null, item);
         }
         else if (type == "episode")
         {
             var sNum = ExtractSeasonNumber(item, parentSeasonNumber);
             var eNum = ExtractPositiveInt(item, "episodeNumber");
-            addPlayable(id, MediaItemKind.Episode, parentSeries, sNum, eNum);
+            addPlayable(id, MediaItemKind.Episode, parentSeries, sNum, eNum, item);
         }
         else if (type is "show" or "series" or "season")
         {
@@ -1895,7 +1898,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
     private static void CollectListItems(
         JsonElement listObj,
         string contentFilter,
-        Action<string?, MediaItemKind, SeriesMeta?, int?, int?> addPlayable,
+        Action<string?, MediaItemKind, SeriesMeta?, int?, int?, JsonElement> addPlayable,
         List<ContainerRef> containerQueue,
         List<PendingList> pendingLists)
     {
@@ -1951,7 +1954,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         SeriesMeta? parentSeries,
         int? parentSeasonNumber,
         Func<int> currentCount,
-        Action<string?, MediaItemKind, SeriesMeta?, int?, int?> addPlayable,
+        Action<string?, MediaItemKind, SeriesMeta?, int?, int?, JsonElement> addPlayable,
         HashSet<string> visitedContainers,
         Dictionary<string, SeriesMeta?> seriesCache,
         DiscoveryBudget budget,
@@ -1979,7 +1982,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             var type = (GetString(root, "type") ?? string.Empty).ToLowerInvariant();
             if (type is "program" or "movie" or "film" or "programme")
             {
-                addPlayable(GetString(root, "id"), MediaItemKind.Movie, null, null, null);
+                addPlayable(GetString(root, "id"), MediaItemKind.Movie, null, null, null, root);
                 return;
             }
 
@@ -1987,7 +1990,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             {
                 var sNum = ExtractSeasonNumber(root, parentSeasonNumber);
                 var eNum = ExtractPositiveInt(root, "episodeNumber");
-                addPlayable(GetString(root, "id"), MediaItemKind.Episode, parentSeries, sNum, eNum);
+                addPlayable(GetString(root, "id"), MediaItemKind.Episode, parentSeries, sNum, eNum, root);
                 return;
             }
 
@@ -1997,6 +2000,11 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             if (type is "show" or "series")
             {
                 currentSeries = BuildSeriesMeta(root, containerId);
+                if (Plugin.Instance?.Configuration.ExtendedMetadata != false)
+                {
+                    await SupplementPageAsync(root,containerId,currentSeries.Metadata,http,cancellationToken).ConfigureAwait(false);
+                    currentSeries = currentSeries with { Description = currentSeries.Metadata.Plot };
+                }
                 seriesCache[currentSeries.Id] = currentSeries;
             }
             else if (type == "season")
@@ -2056,7 +2064,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         string contentFilter,
         SeriesMeta? parentSeries,
         int? parentSeasonNumber,
-        Action<string?, MediaItemKind, SeriesMeta?, int?, int?> addPlayable,
+        Action<string?, MediaItemKind, SeriesMeta?, int?, int?, JsonElement> addPlayable,
         List<ContainerRef> nestedContainers)
     {
         if (!parent.TryGetProperty(propName, out var container))
@@ -2090,6 +2098,51 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         FetchItemMetadataAsync(new DiscoveredItem(id, episode ? MediaItemKind.Episode : MediaItemKind.Movie, null, null, null),
             new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase), http, token);
 
+    private static async Task SupplementPageAsync(JsonElement item, string id, SourceMetadata metadata, HttpClient http, CancellationToken token)
+    {
+        if (metadata.Plot.Length > 0 && metadata.Fields.ContainsKey("genre") && metadata.Fields.ContainsKey("mpaa")) return;
+        var path = GetString(item,"path") ?? GetString(item,"url");
+        if (string.IsNullOrWhiteSpace(path) || !Uri.TryCreate(new Uri("https://www.dr.dk/"),path,out var uri)
+            || uri.Host is not ("www.dr.dk" or "dr.dk")) return;
+        var page = NormalizeDrPagePath(uri);
+        if (!Regex.IsMatch(page,@"^/(se|program|serie|episode|film)/",RegexOptions.IgnoreCase)) return;
+        try
+        {
+            var json = await SendGetStringAsync($"{PlatformApi}/page?{CatalogParams}&path={Uri.EscapeDataString(page)}&sub=Anonymous&text_entry_format=html",
+                http,token).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            void Visit(JsonElement node)
+            {
+                if (node.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var child in node.EnumerateArray()) Visit(child);
+                    return;
+                }
+                if (node.ValueKind != JsonValueKind.Object) return;
+                if (string.Equals(GetString(node,"id") ?? GetString(node,"itemId"),id,StringComparison.OrdinalIgnoreCase))
+                    metadata.FillFrom(SourceMetadata.Read(node));
+                foreach (var field in node.EnumerateObject())
+                    if (field.Name is "item" or "entries" or "content" or "sections" or "data" or "items" or "program" or "page")
+                        Visit(field.Value);
+            }
+            Visit(doc.RootElement);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException || (ex is OperationCanceledException && !token.IsCancellationRequested))
+        {
+            // An optional detail page returning 404 must never mark the video as expired.
+        }
+    }
+
+    private static async Task<string> ItemJsonAsync(string id, HttpClient http, CancellationToken token)
+    {
+        var url = $"{PlatformApi}/items/{Uri.EscapeDataString(id)}?{CatalogParams}&sub=Anonymous";
+        try { return await SendGetStringAsync(url + "&expand=all",http,token).ConfigureAwait(false); }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound or HttpStatusCode.Gone)
+        {
+            return await SendGetStringAsync(url,http,token).ConfigureAwait(false);
+        }
+    }
+
     private async Task<MediaItemInfo?> FetchItemMetadataAsync(
         DiscoveredItem discovered,
         Dictionary<string, SeriesMeta?> seriesCache,
@@ -2097,7 +2150,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         HttpClient http,
         CancellationToken cancellationToken)
     {
-        var raw = await SendGetStringAsync($"{PlatformApi}/items/{Uri.EscapeDataString(discovered.Id)}?{CatalogParams}&sub=Anonymous", http, cancellationToken).ConfigureAwait(false);
+        var raw = await ItemJsonAsync(discovered.Id, http, cancellationToken).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(raw);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
@@ -2111,6 +2164,9 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
         var fullTitle = GetString(root, "title") ?? GetString(root, "contextualTitle") ?? $"DR TV {discovered.Id}";
         var details = SourceMetadata.Read(root);
+        details.FillFrom(discovered.Card);
+        if (Plugin.Instance?.Configuration.ExtendedMetadata != false)
+            await SupplementPageAsync(root,discovered.Id,details,http,cancellationToken).ConfigureAwait(false);
         var desc = details.Plot;
         var year = details.Year;
         var cover = ResolveCoverUrl(root);
@@ -2202,7 +2258,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
         try
         {
-            var raw = await SendGetStringAsync($"{PlatformApi}/items/{Uri.EscapeDataString(showId)}?{CatalogParams}&sub=Anonymous", http, cancellationToken).ConfigureAwait(false);
+            var raw = await ItemJsonAsync(showId, http, cancellationToken).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(raw);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
@@ -2211,6 +2267,11 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             }
 
             var meta = BuildSeriesMeta(doc.RootElement, showId);
+            if (Plugin.Instance?.Configuration.ExtendedMetadata != false)
+            {
+                await SupplementPageAsync(doc.RootElement,showId,meta.Metadata,http,cancellationToken).ConfigureAwait(false);
+                meta = meta with { Description = meta.Metadata.Plot };
+            }
             seriesCache[showId] = meta;
             return meta;
         }
@@ -2586,6 +2647,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
     public sealed record DiscoveredItem(string Id, MediaItemKind Kind, SeriesMeta? ParentSeries, int? SeasonNumber, int? EpisodeNumber)
     {
         public bool? IsNews { get; set; }
+        public SourceMetadata? Card { get; set; }
     }
 
     private sealed record PendingList(string ListId, int NextPage, int TotalPages);

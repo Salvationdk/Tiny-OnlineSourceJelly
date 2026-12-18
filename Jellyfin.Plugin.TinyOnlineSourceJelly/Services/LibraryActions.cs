@@ -32,7 +32,7 @@ public static partial class LibraryExporter
     {
         if (!File.Exists(path)) return true;
         var e = XElement.Load(path);
-        return new[]{"title","plot","year","genre"}.Any(k => string.IsNullOrWhiteSpace(e.Element(k)?.Value));
+        return new[]{"title","plot","year","genre","mpaa"}.Any(k => string.IsNullOrWhiteSpace(e.Element(k)?.Value));
     }
 
     internal static async Task<string?> RefreshAsync(Registered file, SourceEntry source, DrtvAdapter adapter, string mode, CancellationToken token)
@@ -71,11 +71,43 @@ public static partial class LibraryExporter
         return item.Title;
     }
 
-    internal static string Coverage(SourceEntry source)
+    private static async Task<bool> ImportMissingAsync(ILibraryManager manager,string path,bool folder,XElement xml,CancellationToken token)
     {
-        int total = 0, year = 0, genre = 0, plot = 0, people = 0, covers = 0;
+        if (string.Equals(xml.Element("lockdata")?.Value,"true",StringComparison.OrdinalIgnoreCase)) return false;
+        var entry = manager.FindByPath(path,folder);
+        if (entry == null || entry.IsLocked || !string.Equals(entry.Path,path,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) return false;
+        bool Editable(MediaBrowser.Model.Entities.MetadataField field) => entry.LockedFields?.Contains(field) != true;
+        var changed = false;
+        var plot = xml.Element("plot")?.Value.Trim();
+        var rating = xml.Element("mpaa")?.Value.Trim();
+        var genres = xml.Elements("genre").Select(e => e.Value.Trim()).Where(v => v.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (!string.IsNullOrWhiteSpace(plot) && string.IsNullOrWhiteSpace(entry.Overview) && Editable(MediaBrowser.Model.Entities.MetadataField.Overview))
+        {
+            entry.Overview = plot;
+            changed = true;
+        }
+        if (Options.ExtendedMetadata && !string.IsNullOrWhiteSpace(rating) && string.IsNullOrWhiteSpace(entry.OfficialRating) && Editable(MediaBrowser.Model.Entities.MetadataField.OfficialRating))
+        {
+            entry.OfficialRating = rating;
+            changed = true;
+        }
+        if (Options.ExtendedMetadata && genres.Length > 0 && (entry.Genres == null || entry.Genres.Length == 0) && Editable(MediaBrowser.Model.Entities.MetadataField.Genres))
+        {
+            entry.Genres = genres;
+            changed = true;
+        }
+        if (changed) await entry.UpdateToRepositoryAsync(ItemUpdateType.MetadataImport,token).ConfigureAwait(false);
+        return changed;
+    }
+
+    internal static async Task<string> CoverageAsync(SourceEntry source, ILibraryManager? manager, CancellationToken token)
+    {
+        int total = 0, year = 0, genre = 0, plot = 0, people = 0, covers = 0, age = 0, updated = 0, errors = 0;
+        var shows = new HashSet<string>(StringComparer.Ordinal);
         foreach (var f in RegisteredFiles(source))
         {
+            token.ThrowIfCancellationRequested();
             total++;
             if (File.Exists(f.Episode ? f.Base+"-thumb.jpg" : Path.Combine(Path.GetDirectoryName(f.Base)!,"poster.jpg"))) covers++;
             try
@@ -86,10 +118,21 @@ public static partial class LibraryExporter
                 if (Has("genre")) genre++;
                 if (Has("plot")) plot++;
                 if (Has("actor")) people++;
+                if (Has("mpaa")) age++;
+                if (manager != null)
+                {
+                    if (await ImportMissingAsync(manager,f.Base+".strm",false,xml,token).ConfigureAwait(false)) updated++;
+                    if (f.ShowDir != null && shows.Add(f.ShowDir) && File.Exists(Path.Combine(f.ShowDir,"tvshow.nfo")))
+                    {
+                        var show = XElement.Load(Path.Combine(f.ShowDir,"tvshow.nfo"));
+                        if (await ImportMissingAsync(manager,f.ShowDir,true,show,token).ConfigureAwait(false)) updated++;
+                    }
+                }
             }
-            catch (Exception ex) when (ex is IOException or System.Xml.XmlException or UnauthorizedAccessException) { }
+            catch (Exception ex) when (ex is not OperationCanceledException) { errors++; }
         }
-        return $"{total} titler · Årstal {year} · Genre {genre} · Beskrivelse {plot} · Medvirkende {people} · Billede {covers}";
+        return $"{total} titler · Årstal {year} · Genre {genre} · Beskrivelse {plot} · Aldersgrænse {age} · Medvirkende {people} · Billede {covers}" +
+            (manager == null ? "" : $" · Udfyldt i Jellyfin {updated}") + (errors == 0 ? "" : $" · Læse-/skrivefejl {errors}");
     }
 
     internal static async Task<string> DownloadAsync(Registered file, DrtvAdapter adapter, string encoder, Action<string> progress, CancellationToken token)
@@ -267,7 +310,7 @@ public static partial class SyncService
                         }
                         UpdateProgress(p => { p.CatalogProcessed++; p.TotalValid = count; p.TotalInvalid = errors; p.Message = $"{count} behandlet · {errors} fejl"; });
                     }
-                    if (!download) src.MetadataStatus = LibraryExporter.Coverage(src);
+                    if (!download && mode != "quality") src.MetadataStatus = await LibraryExporter.CoverageAsync(src, manager, token).ConfigureAwait(false);
                 }
                 if (!download) plugin.SaveConfiguration();
                 if (count > 0 && cfg.TriggerLibraryScan) manager.QueueLibraryScan();

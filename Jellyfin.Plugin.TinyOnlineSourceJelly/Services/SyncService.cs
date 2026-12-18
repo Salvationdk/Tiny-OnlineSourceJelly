@@ -726,7 +726,11 @@ public static partial class SyncService
                         p.TotalRemoved = result.TotalRemoved;
                         p.TotalInvalid = totalInvalidOverall;
                     });
-                    if (!scraped.IsPartial) source.MetadataStatus = LibraryExporter.Coverage(source);
+                    if (!scraped.IsPartial)
+                    {
+                        UpdateProgress(p => { p.Phase = "Udfylder manglende metadata i Jellyfin"; p.Message = source.Name; });
+                        source.MetadataStatus = await LibraryExporter.CoverageAsync(source,config.UpdateNfo ? libraryManager : null,cancellationToken).ConfigureAwait(false);
+                    }
                     plugin.SaveConfiguration();
                     if (runNextBatch)
                     {

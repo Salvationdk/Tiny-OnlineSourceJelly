@@ -45,6 +45,7 @@ try
         workerEvents.Select(e => e.Slot).Distinct().Count() == 2 &&
         workerEvents.GroupBy(e => e.Slot).All(g => g.Last().Activity.Length == 0), "Live worker status did not reset");
     Assert(category.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] { "81", "82", "83" }), "Category discovery failed");
+    Assert(category.ValidItems.Single(x => x.ItemId == "81").Metadata.Fields["genre"].Single() == "Sport", "Catalog genre fallback");
     Assert(fake.Peak == 2, "Expected two concurrent workers");
     Assert(category.ValidItems.Single(x => x.ItemId == "81").IsNews == true, "Missing news membership");
     Assert(category.ValidItems.Single(x => x.ItemId == "82").IsNews == false, "Unrelated movie marked as news");
@@ -164,6 +165,17 @@ try
     diag.SyncFailedIds.Clear();
     var legacy = await adapter.ScrapeItemsAsync(diag,http,default);
     Assert(legacy.CatalogUnclassified == 2 && legacy.CatalogProcessed == 4, "Unknown old outcomes should be explicit");
+    var enriched = await adapter.ReadRegisteredAsync("777",false,http,default);
+    Assert(enriched?.Metadata.Fields["mpaa"].Single() == "7 år" &&
+        enriched.Metadata.Fields["genre"].Single() == "Dokumentar" && enriched.Description == "Dansk programtekst",
+        "Nested classification and correct program page must be merged");
+    enriched!.DirectStreamUrl = "https://media.dr.dk/test.m3u8";
+    enriched.UseRedirectEndpoint = false;
+    await LibraryExporter.SyncSourceAsync(metadataRoot,"",source,new(){enriched},true,false,true,http,default);
+    var written = System.Xml.Linq.XElement.Load(Directory.GetFiles(metadataRoot,"*.nfo",SearchOption.AllDirectories).Single());
+    Assert(written.Element("plot")?.Value == "Dansk programtekst" && written.Element("mpaa")?.Value == "7 år"
+        && written.Element("genre")?.Value == "Dokumentar", "Expected all three fields in NFO");
+    Directory.Delete(metadataRoot,true);
     var shared = new SourceEntry {Name = "Shared"};
     await LibraryExporter.SyncSourceAsync(root, "", shared, new() {Item("1")}, true, false, true, http, default);
     await Export(new(), false);
@@ -193,10 +205,14 @@ sealed class MockDr : HttpMessageHandler
         }
         if (WaitForWriter && path.EndsWith("/lists/abc"))
             ObservedWrite = await Written.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
-        if (path.EndsWith("/page") && query.Contains("path=/kategorier/nyhederogdebat&"))
+        if (path.EndsWith("/items/777") && query.Contains("expand=all"))
+            json = """{"id":"777","type":"movie","title":"Testfilm","path":"/drtv/program/testfilm_777","customFields":{"AgeLimit":{"value":7}}}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/program/testfilm_777&"))
+            json = """{"entries":[{"item":{"id":"888","description":"Forkert titel"}},{"item":{"id":"777","description":{"da-DK":"Dansk programtekst"},"metadata":{"Genres":[{"name":"Dokumentar"}]}}}]}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/kategorier/nyhederogdebat&"))
             json = """{"items":[{"id":"81","type":"movie"}]}""";
         else if (path.EndsWith("/page") && query.Contains("path=/kategorier/f&"))
-            json = """{"navigation":{"path":"/drtv/kategorier/debat"},"sections":[{"entries":[{"list":{"id":"abc","items":[{"item":{"id":81,"type":"movie"}}],"paging":{"page":1,"totalPages":2}}},{"link":{"path":"/drtv/liste/film"}}]}]}""";
+            json = """{"navigation":{"path":"/drtv/kategorier/debat"},"sections":[{"entries":[{"list":{"id":"abc","items":[{"item":{"id":81,"type":"movie","genre":"Sport"}}],"paging":{"page":1,"totalPages":2}}},{"link":{"path":"/drtv/liste/film"}}]}]}""";
         else if (path.EndsWith("/page") && query.Contains("path=/liste/film&"))
             json = """{"items":[{"id":"81","type":"movie"},{"itemId":"82","itemType":"program"}]}""";
         else if (path.EndsWith("/lists/abc") && query.Contains("page=2&"))
@@ -223,7 +239,7 @@ sealed class MockDr : HttpMessageHandler
             var id = path.Split('/').Last();
             json = JsonSerializer.Serialize(new { id, type = "movie", title = "Film " + id,
                 productionYear = id=="1" ? 2025 : 0, longDescription = "<p>Dansk &amp; svensk</p>",
-                genres = new[]{"Drama","Krimi"}, cast = new[]{new {name="Eva",character="Anna"}},
+                genres = id == "81" ? Array.Empty<string>() : new[]{"Drama","Krimi"}, cast = new[]{new {name="Eva",character="Anna"}},
                 directors = new[]{"Ida"},durationInSeconds=2700 });
         }
         if (path.EndsWith("/videos"))

@@ -17,6 +17,77 @@ public sealed class SourceMetadata
     internal static string Clean(string value) => WebUtility.HtmlDecode(Regex.Replace(value, "<[^>]{1,400}>", " "))
         .Replace("\u00a0"," ").Trim();
 
+    internal void FillFrom(SourceMetadata? other)
+    {
+        if (other == null) return;
+        if (string.IsNullOrWhiteSpace(Plot)) Plot = other.Plot;
+        Year ??= other.Year;
+        foreach (var tag in new[]{"genre","mpaa","outline","studio","country"})
+            if (!Fields.ContainsKey(tag) && other.Fields.TryGetValue(tag,out var list))
+                Fields[tag] = new List<string>(list);
+    }
+
+    // Only inspect metadata belonging to this item. Never borrow a plot or
+    // age restriction from related titles, trailers or the next episode.
+    private void ReadDetails(JsonElement root)
+    {
+        static IEnumerable<string> Texts(JsonElement v, int depth = 0)
+        {
+            if (depth > 6) yield break;
+            if (v.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+            {
+                var text = Clean(v.ToString());
+                if (text.Length != 0) yield return text;
+            }
+            else if (v.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var element in v.EnumerateArray())
+                    foreach (var text in Texts(element,depth+1)) yield return text;
+            }
+            else if (v.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var key in new[]{"da-DK","da","dan","age","minimumAge","value","text","label","displayName","title","name","rating","description","long","short","items","default"})
+                foreach (var field in v.EnumerateObject())
+                {
+                    if (!field.Name.Equals(key,StringComparison.OrdinalIgnoreCase)) continue;
+                    var values = Texts(field.Value,depth+1).ToList();
+                    if (values.Count == 0) continue;
+                    foreach (var text in values) yield return text;
+                    yield break;
+                }
+            }
+        }
+        var layers = new List<JsonElement>{root};
+        foreach (var prop in root.EnumerateObject())
+            if (prop.Value.ValueKind == JsonValueKind.Object && prop.Name.ToLowerInvariant() is
+                ("customfields" or "metadata" or "details" or "descriptions" or "classification" or "programinfo"))
+                layers.Add(prop.Value);
+
+        IEnumerable<string> Values(params string[] names)
+        {
+            foreach (var name in names)
+            foreach (var layer in layers)
+            foreach (var prop in layer.EnumerateObject())
+                if (prop.Name.Equals(name,StringComparison.OrdinalIgnoreCase))
+                    foreach (var val in Texts(prop.Value)) yield return val;
+        }
+        Plot = Values("longDescription","fullDescription","description","synopsis","programDescription","longSynopsis","long","summary","shortDescription","shortSynopsis","short")
+            .FirstOrDefault() ?? Plot;
+        var genres = Values("genres","genre","genreNames","genreName","programGenres","programGenre","primaryGenre","subGenres")
+            .SelectMany(x => x.Split(new[]{';','|'}, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Where(x => x.Length <= 100 && x.Any(char.IsLetter) && !Guid.TryParse(x,out _))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (genres.Count > 0) Fields["genre"] = genres;
+        foreach (var age in Values("ageRating","ageRatings","parentalRating","ageLimit","minimumAge","contentRating","ageRestriction","ageClassification","parentalGuidance","ageGroupRating"))
+        {
+            if (age.Length > 60 || age.Equals("false",StringComparison.OrdinalIgnoreCase)) continue;
+            var match = Regex.Match(age,@"^(?:DK[- ]?)?(\d{1,2})\s*(?:\+|år)?$",RegexOptions.IgnoreCase);
+            if (match.Success && int.Parse(match.Groups[1].Value,CultureInfo.InvariantCulture)>21) continue;
+            Fields["mpaa"] = new() {match.Success ? match.Groups[1].Value + " år" : age};
+            break;
+        }
+    }
+
     internal static SourceMetadata Read(JsonElement root)
     {
         var m = new SourceMetadata();
@@ -50,8 +121,8 @@ public sealed class SourceMetadata
         Add("outline",First("shortDescription","shortSynopsis"));
         Add("originaltitle",First("originalTitle","originalName"));
         Add("tagline",First("tagline"));
-        Add("mpaa",First("ageRating","parentalRating","ageLimit","minimumAge","contentRating"));
-        ListField("genre","genres","genre","genreNames","programGenres");
+        m.ReadDetails(root);
+
         ListField("tag","tags","keywords","topics");
         ListField("country","productionCountries","countries","productionCountry","countryOfOrigin","country");
         ListField("studio","productionCompanies","productionCompany","studios","studio");
