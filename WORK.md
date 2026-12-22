@@ -66,3 +66,6 @@ Testbevis: .NET-regressioner med syntetisk DR-respons og faktisk adapter-/ekspor
 
 ### Udgivet v1.0.0.37
 [GitHub-release](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/releases/tag/v1.0.0.37), tag commit 59188cad4e2774b578ad7b8b467a43402783a1a8. [Build 37](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/actions/runs/51076030281) bestod; manifestets MD5 e2f08b96a041dcdd20f1370b4fc9d734 matcher downloadet ZIP; ZIP-integritet og meta.json version/ABI verificeret. Ingen fysisk v37-test. QA-04 afventer ejers test af pause, fortsæt, stop, bølgeanimation og arbejdsoverblik. Ingen aktiv reservation.
+
+## 22. december kl. 15.15 – ny reservation
+A.I.O. reserverer PIPE-01: parallel titel/metadata- og eksportarbejde. Separate puljer, løbende eksport, sikker registrering, køstatus, pause/stop. A.I.O. koordinerer lokale ændringer i LibraryExporter, SyncService, PluginConfiguration, configPage og tests; ingen andre parallelle writers på main.
