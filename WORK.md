@@ -85,3 +85,7 @@ A.I.O. reserverer DR-05: afgræns den præcise Bookmarks-reference i anonymt kat
 Den tomme/referencebaserede Bookmarks-widget ignoreres ved discovery af det anonyme katalog. Intet kald til den tomme personlige liste. En positiv indlejret liste med indhold eller konkret paginering skal stadig verificeres; ligeledes alle andre liste-ID'er. Ingen undertrykkelse af almindelige 404/500, ingen ændring i DRM eller eksportregler. Tests dækker eksakt/casevariant, øvrig offentlig paginering, lignende ID med 404, tomt katalog og konkret listeindhold som fortsat giver en reel advarsel. Den nye log bekræfter 0 tekniske titelfejl og 1.137 DRM-fravalg. Ingen fysisk DR-test fra denne maskine. Næste pakke QA-06: ejer kører ny fuld synkronisering, kontrollerer katalogbemærkning og log; tidligere ufuldstændigt checkpoint ikke ændret. Afventer verifikation af release.
 
 Lokal .NET 10.0.405 regressionstest bestod; produktionsbuild 0 fejl, 0 advarsler.
+
+
+### Udgivet v1.0.0.39
+[Release](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/releases/tag/v1.0.0.39), tag commit 12407621fe7ae611a9b18a5f0372c265d3c033c0. [Build 39](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/actions/runs/51123157269) bestod. Manifest og downloadet ZIP har samme MD5 8d03bb7821f6b5fcff0cc1d5258c0b99; ZIP-integritet og meta.json version/ABI verificeret. DR-05 afsluttet, QA-06 afventer ny fuld fysisk kørsel; ingen aktiv reservation.
