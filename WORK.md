@@ -76,3 +76,7 @@ Lokale beviser: .NET-regressioner med hurtig anden/tredje titel før langsom fø
 
 ### Udgivet v1.0.0.38
 [Release](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/releases/tag/v1.0.0.38), tag commit 7ba957130a36c65e649bb145bc83a54ff5bb8e42. [Build 38](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/actions/runs/51080522705) bestod. Manifest og faktisk ZIP har samme MD5 6c5c3bcf2de1cb1d61a5e5de7a821259, meta.json version/ABI og ZIP-integritet verificeret. Ingen fysisk NAS-test. QA-05 afventer ejerens test; PIPE-01 afsluttet, ingen aktiv reservation.
+
+
+## 22. december kl. 18.24 – DR-05 reservation
+A.I.O. reserverer DR-05: afgræns den præcise Bookmarks-reference i anonymt katalog. Ejerens nyeste log: 0 tekniske titelfejl, 1.137 DRM-fravalg, og én HTTP 404 Unknown list for Bookmarks side 1. Ret traversal og test normal offentlig liste, navnelignende liste, ægte 404 og tomt katalog. Bevar øvrig beskyttelse, ingen DRM/adgangsændring. Arbejdsfiler: DrtvAdapter.cs, tests/Program.cs, PLAN.md, DECISIONS.md, WORK.md.
