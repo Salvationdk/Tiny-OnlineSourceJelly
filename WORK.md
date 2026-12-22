@@ -1,6 +1,6 @@
 # WORK.md – fælles overdragelse
 
-Opdateret 2026-12-22 af A.I.O. Arbejdsgrundlag: `main`, sidste tidligere udgivelse `v1.0.0.34` (manifestcommit 61b6d07). Nyeste verificerede udgivelse: v1.0.0.37. Nyeste version læses altid fra manifestet og verificeres mod release-aktivet.
+Opdateret 2026-12-22 af A.I.O. Arbejdsgrundlag: `main`, sidste tidligere udgivelse `v1.0.0.34` (manifestcommit 61b6d07). Nyeste verificerede udgivelse: v1.0.0.38. Nyeste version læses altid fra manifestet og verificeres mod release-aktivet.
 
 ## Regler for samarbejde
 - Start med at hente seneste main og læse WORK.md, PLAN.md og DECISIONS.md. Genlæs før ændringer og før push.
@@ -73,3 +73,6 @@ A.I.O. reserverer PIPE-01: parallel titel/metadata- og eksportarbejde. Separate 
 ### PIPE-01 – status efter samlet udvikling
 Implementeret: kontinuerlige titelworkers uden chunk-barriere, særskilt 1–8 eksportpulje med løbende .strm/.nfo/cover/undertekster, serietræer beskyttet mod overlap, serialiseret eksportregister og checkpoint. Katalogworkers 1–16. Auto henholdsvis 1–8 og 1–4. Uventet fejl stopper indlæggelse af nyt arbejde; færdige registreringer bevares, ingen oprydning ved afbrudt batch. Opdaterede workerfelter og fast layout; SVG-bølger genereret efter faktiske handlinger i begge puljer, afvikles ikke ved stale/pause/ventetid. Fysisk hastighed og NAS er endnu ikke verificeret.
 Lokale beviser: .NET-regressioner med hurtig anden/tredje titel før langsom første, samtidighedsgrænse, auth/429 og længste Retry-After, parallel eksport før input lukker, samme serie, kollisionsbeskyttelse, checkpoint og stop/pause. Produktionsbuild 0 fejl og 0 advarsler. Browserfixture med lange/korte tekster og kontrol af faktiske SVG-paths i fire viewport-profiler. Release afventer workflow og manifestverifikation. QA-05: ejer afprøver 12 titelworkers + 4 eksportworkers og retter eventuelt efter faktisk throughput. Ingen andre aktive reservationer.
+
+### Udgivet v1.0.0.38
+[Release](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/releases/tag/v1.0.0.38), tag commit 7ba957130a36c65e649bb145bc83a54ff5bb8e42. [Build 38](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/actions/runs/51080522705) bestod. Manifest og faktisk ZIP har samme MD5 6c5c3bcf2de1cb1d61a5e5de7a821259, meta.json version/ABI og ZIP-integritet verificeret. Ingen fysisk NAS-test. QA-05 afventer ejerens test; PIPE-01 afsluttet, ingen aktiv reservation.
