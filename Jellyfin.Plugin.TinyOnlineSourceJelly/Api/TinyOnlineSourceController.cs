@@ -111,32 +111,37 @@ public class TinyOnlineSourceController : ControllerBase
         return Ok(result);
     }
 
+    private static object Compact123(IEnumerable<LatestFilm> movies) =>
+        movies.Select(x => new { x.Id,x.Title,x.Series,x.Genres,x.Rating,x.Year,x.Search,x.Detail,x.Latest });
+
     [HttpGet("LatestMovies")]
     [Authorize(Policy = "RequiresElevation")]
     public async Task<IActionResult> LatestMovies(CancellationToken token) =>
-        Ok(await LatestMoviesIndex.ReadAsync(Plugin.Instance!.MovieIndexPath,token).ConfigureAwait(false));
+        Ok(Compact123(await LatestMoviesIndex.ReadAsync(Plugin.Instance!.MovieIndexPath,token).ConfigureAwait(false)));
 
     [HttpPost("LatestMovies")]
     [Authorize(Policy = "RequiresElevation")]
     [RequestSizeLimit(32_000_000)]
-    public async Task<IActionResult> IndexLatest([FromBody] LatestFilm[] movies,CancellationToken token,[FromQuery] bool replaceLatest = false)
+    public async Task<IActionResult> IndexLatest([FromBody] LatestFilm[] movies,CancellationToken token,[FromQuery] bool replaceLatest = false,[FromQuery] bool batch = false)
     {
         if (movies.Length is 0 or > 20000) return BadRequest("Ugyldigt antal film.");
         var plugin = Plugin.Instance!;
-        return Ok(await LatestMoviesIndex.MergeAsync(plugin.MovieIndexPath,movies,token,replaceLatest,
-            plugin.Configuration.OutputDirectory,plugin.Configuration.UpdateNfo).ConfigureAwait(false));
+        var index = await LatestMoviesIndex.MergeAsync(plugin.MovieIndexPath,movies,token,replaceLatest,
+            plugin.Configuration.OutputDirectory,plugin.Configuration.UpdateNfo,incremental:batch).ConfigureAwait(false);
+        if (batch) return Ok(new { Count = index.Length });
+        return Ok(Compact123(index));
     }
 
     [HttpPost("LatestMovies/Streams")]
     [Authorize(Policy = "RequiresElevation")]
     [RequestSizeLimit(120000)]
-    public async Task<IActionResult> MovieStreams([FromBody] Dictionary<int,string> links,CancellationToken token)
+    public async Task<IActionResult> MovieStreams([FromBody] Dictionary<int,string> links,CancellationToken token,[FromQuery] bool scan = true)
     {
         var plugin = Plugin.Instance!;
         if (links.Count is 0 or > 100 || links.Values.Any(x => x == null || !LatestMoviesIndex.Allowed(x)) ||
             string.IsNullOrWhiteSpace(plugin.Configuration.OutputDirectory)) return BadRequest();
         var rows = await LatestMoviesIndex.Streams(plugin.MovieIndexPath,plugin.Configuration.OutputDirectory,links,false,token).ConfigureAwait(false);
-        if (plugin.Configuration.TriggerLibraryScan && rows.Any(x => x.EndsWith(" · stream klar",StringComparison.Ordinal)))
+        if (scan && plugin.Configuration.TriggerLibraryScan)
             await _libraryManager.ValidateMediaLibrary(new Progress<double>(),token).ConfigureAwait(false);
         return Ok(rows);
     }

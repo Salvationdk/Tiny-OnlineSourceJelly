@@ -15,7 +15,7 @@ internal static class LatestMoviesIndex
         return JsonSerializer.Deserialize<LatestFilm[]>(await File.ReadAllTextAsync(path,token).ConfigureAwait(false)) ?? [];
     }
 
-    public static async Task<LatestFilm[]> MergeAsync(string path,LatestFilm[] incoming,CancellationToken token,bool replaceLatest = false,string? output = null,bool updateNfo = true,bool cleanup = false,HashSet<(bool,int)>? removed = null)
+    public static async Task<LatestFilm[]> MergeAsync(string path,LatestFilm[] incoming,CancellationToken token,bool replaceLatest = false,string? output = null,bool updateNfo = true,bool cleanup = false,HashSet<(bool,int)>? removed = null,bool incremental = false)
     {
         await Gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -48,10 +48,11 @@ internal static class LatestMoviesIndex
             if (!string.IsNullOrWhiteSpace(output))
             {
                 foreach (var folder in new[] { "Film","Serier" }) SafeFolder(output,folder);
+                var changed = incremental ? incoming.Where(x=>x!=null).Select(x=>(x.Series,x.Id)).ToHashSet() : null;
                 foreach (var movie in index.Values)
                 {
                     token.ThrowIfCancellationRequested();
-                    Export(output,movie,updateNfo,false);
+                    if (changed==null || changed.Contains((movie.Series,movie.Id))) Export(output,movie,updateNfo,false);
                 }
             }
             var movies = index.Values.OrderByDescending(x => x.Year).ThenBy(x => x.Title).ToArray();
@@ -178,6 +179,7 @@ internal static class LatestMoviesIndex
             foreach (var film in await ReadAsync(path,token).ConfigureAwait(false))
             {
                 if (film.Series || (links != null && !links.ContainsKey(film.Id))) continue;
+                if (links == null && !File.Exists(Path.Combine(output,"123MoviesPlay","Film","tmdb-"+film.Id,"movie.strm"))) continue;
                 var dir = SafeFolder(output,"Film","tmdb-"+film.Id);
                 var file = Path.Combine(dir,"movie.strm");
                 var marker = Path.Combine(dir,".tiny123");
@@ -197,13 +199,8 @@ internal static class LatestMoviesIndex
                     finally { File.Delete(temp); }
                     File.WriteAllText(marker,Stamp(url));
                 }
-                else if (links == null && cleanup && status is 404 or 410)
-                {
-                    File.Delete(file); File.Delete(marker);
-                    results.Add(film.Title+" · link fjernet");
-                    continue;
-                }
-                var message = status switch { 200 => "stream klar", -1 => "ukendt linkformat", -2 => "ukendt playliste", -3 => "videosegment kunne ikke læses", 0 => "netværksfejl", _ => "HTTP "+status };
+                // A failed signed URL cannot establish that the title left the catalog.
+                var message = status switch { 200 => "stream klar", 401 or 403 or 404 or 410 => "link skal fornyes (HTTP "+status+")", -1 => "ukendt linkformat", -2 => "ukendt playliste", -3 => "videosegment kunne ikke læses", 0 => "netværksfejl", _ => "HTTP "+status };
                 results.Add(film.Title+" · "+message);
             }
             return results.ToArray();

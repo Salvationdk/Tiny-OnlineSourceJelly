@@ -27,6 +27,8 @@ try
     var seriesFile = Path.Combine(folder123,"123MoviesPlay","Serier","tmdb-1","tvshow.nfo");
     Assert(both.Length == 3 && File.Exists(Path.Combine(folder123,"123MoviesPlay","Film","tmdb-1","movie.nfo"))
         && System.Xml.Linq.XElement.Load(seriesFile).Elements("genre").Count()==2,"Separate 123Movies folders");
+    var batch = await LatestMoviesIndex.MergeAsync(indexPath,[new(3,"Batch","2026","",false,false)],default,output:folder123,incremental:true);
+    Assert(batch.Length==4 && File.Exists(Path.Combine(folder123,"123MoviesPlay","Film","tmdb-3","movie.nfo")),"Incremental catalog");
     var manual = Path.Combine(folder123,"123MoviesPlay","Film","tmdb-1","movie.strm");
     File.WriteAllText(manual,"manual");
     var protectedRows = await LatestMoviesIndex.Streams(indexPath,folder123,null,true,default);
