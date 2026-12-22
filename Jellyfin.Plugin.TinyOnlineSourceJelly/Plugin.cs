@@ -16,8 +16,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
         : base(applicationPaths, xmlSerializer)
     {
+        MovieIndexPath = System.IO.Path.Combine(applicationPaths.DataPath,"TinyOnlineSourceJelly","123movies.json");
         Instance = this;
     }
+
+    internal string MovieIndexPath { get; }
 
     public override string Name => "TinyOnlineSourceJelly";
 

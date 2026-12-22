@@ -13,6 +13,15 @@ static void Assert(bool condition, string message)
 // The Jellyfin page loader may interpret JavaScript interpolation as localization.
 var configPage = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "configPage.html"));
 Assert(!configPage.Contains("$" + "{", StringComparison.Ordinal), "Avoid localization tokens inside the plugin page");
+var indexPath = Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"),"index.json");
+try
+{
+    await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Example","2025","7.0",false,true)],default);
+    await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Example","","",true,false),new(2,"Example","2026","",false,true)],default);
+    var saved = await LatestMoviesIndex.ReadAsync(indexPath,default);
+    Assert(saved.Length == 2 && saved[1].Year == "2025" && saved[1].Detail && saved[1].Latest,"123Movies index merge");
+}
+finally { if (File.Exists(indexPath)) Directory.Delete(Path.GetDirectoryName(indexPath)!,true); }
 using var movieHttp = new HttpClient(new MoviePages());
 var movieSource = new StreamImdbAdapter(movieHttp);
 var movieScan = await movieSource.ScrapeItemsAsync(new SourceEntry { Url = "https://streamimdb.ru/" },movieHttp,default);

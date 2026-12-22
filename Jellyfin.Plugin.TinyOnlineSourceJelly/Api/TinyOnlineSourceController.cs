@@ -111,6 +111,20 @@ public class TinyOnlineSourceController : ControllerBase
         return Ok(result);
     }
 
+    [HttpGet("LatestMovies")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> LatestMovies(CancellationToken token) =>
+        Ok(await LatestMoviesIndex.ReadAsync(Plugin.Instance!.MovieIndexPath,token).ConfigureAwait(false));
+
+    [HttpPost("LatestMovies")]
+    [Authorize(Policy = "RequiresElevation")]
+    [RequestSizeLimit(8_000_000)]
+    public async Task<IActionResult> IndexLatest([FromBody] LatestFilm[] movies,CancellationToken token)
+    {
+        if (movies.Length is 0 or > 20000) return BadRequest("Ugyldigt antal film.");
+        return Ok(await LatestMoviesIndex.MergeAsync(Plugin.Instance!.MovieIndexPath,movies,token).ConfigureAwait(false));
+    }
+
     [HttpGet("FMoviesCatalog")]
     [Authorize(Policy = "RequiresElevation")]
     public async Task<IActionResult> FMovies([FromQuery] bool refresh, CancellationToken cancellationToken) =>
