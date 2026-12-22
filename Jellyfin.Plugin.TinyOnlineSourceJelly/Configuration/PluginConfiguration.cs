@@ -22,6 +22,19 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public int WorkerCount { get; set; } = 2;
 
+    // Manual is the backwards-compatible default. Automatic is deliberately
+    // conservative about the remote source, with at most four concurrent titles.
+    public string WorkerMode { get; set; } = "manual";
+
+    public int EffectiveWorkerCount(int? logicalCpus = null)
+    {
+        if (string.Equals(WorkerMode, "auto", StringComparison.OrdinalIgnoreCase))
+            return Math.Clamp((logicalCpus ?? Environment.ProcessorCount) / 2, 1, 4);
+        return Math.Clamp(WorkerCount, 1, 8);
+    }
+
+    public string LastCatalogAttemptUtc { get; set; } = "";
+
     public int PartialSyncDelayMinutes { get; set; } = 5;
 
     public bool ExtendedMetadata { get; set; } = true;
@@ -103,7 +116,15 @@ public class SourceEntry
 
     public List<string> SyncFilteredIds { get; set; } = new();
     public List<string> SyncFailedIds { get; set; } = new();
+    public List<string> SyncDrmIds { get; set; } = new();
+    public List<string> SyncUnavailableIds { get; set; } = new();
+    public int UnavailableCount { get; set; }
+    public int DrmCount { get; set; }
+    public int MissingLinkCount { get; set; }
+    public List<string> SkipDetails { get; set; } = new();
+    public string CatalogWarning { get; set; } = "";
     public string SyncCatalogWarning { get; set; } = "";
+    public bool SyncHasOnlyRetiredListWarnings { get; set; }
     public int FilteredCount { get; set; }
     public int UnclassifiedCount { get; set; }
     public bool SyncHadUncertainErrors { get; set; }
@@ -130,6 +151,31 @@ public class SourceEntry
     public string LastError { get; set; } = string.Empty;
 
     public List<string> InvalidDetails { get; set; } = new List<string>();
+
+    // v35 reported explicit all-quality DRM/missing-response combinations as
+    // errors. Only migrate a complete report whose count and every reason match.
+    // Unknown, mixed, partial or truncated reports still require a rescan.
+    public bool ReclassifyLegacyDrmReport()
+    {
+        const string suffix = "): Ingen brugbar HLS · DRM-beskyttet HLS · 404/410 på nogle kvaliteter";
+        if (!IsSupported() || !string.IsNullOrEmpty(SyncCycleKey) || InvalidCount <= 0 ||
+            InvalidDetails.Count != InvalidCount || SkipDetails.Count != 0 ||
+            DrmCount != 0 || MissingLinkCount != 0 || UnavailableCount != 0 ||
+            !System.Linq.Enumerable.All(InvalidDetails, x => x.EndsWith(suffix, StringComparison.Ordinal)))
+            return false;
+        DrmCount = UnavailableCount = InvalidCount;
+        SkipDetails = new List<string>(InvalidDetails);
+        InvalidCount = 0;
+        InvalidDetails.Clear();
+        const string retired = "Kataloget kunne ikke verificeres fuldstændigt. Eksisterende titler bevaret. Forældet DR-liste (HTTP 404: Unknown list), side ";
+        if (LastError.StartsWith(retired, StringComparison.Ordinal) &&
+            System.Text.RegularExpressions.Regex.IsMatch(LastError[retired.Length..], @"^\d+\. Oprydning er udsat\.$"))
+        {
+            CatalogWarning = LastError;
+            LastError = "";
+        }
+        return true;
+    }
 
     public void AddFailureDetails(IEnumerable<string> details)
     {

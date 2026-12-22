@@ -27,6 +27,22 @@ var logSource = new SourceEntry();
 logSource.AddFailureDetails(Enumerable.Range(1, 1200).Select(n => "Fejl " + n));
 logSource.AddFailureDetails(new[] { "Fejl 1", "Anden batch" });
 Assert(logSource.InvalidDetails.Count == 1201 && logSource.InvalidDetails[1200] == "Anden batch", "Complete failure log across batches");
+var workerConfig = new PluginConfiguration { WorkerMode = "auto", WorkerCount = 8 };
+Assert(workerConfig.EffectiveWorkerCount(1) == 1 && workerConfig.EffectiveWorkerCount(4) == 2 &&
+    workerConfig.EffectiveWorkerCount(64) == 4, "Conservative bounded auto worker count");
+workerConfig.WorkerMode = "manual";
+Assert(workerConfig.EffectiveWorkerCount(2) == 8, "Explicit manual worker choice on slower CPU");
+workerConfig.WorkerCount = 500;
+Assert(workerConfig.EffectiveWorkerCount() == 8, "Bounded worker limit");
+var migration = new SourceEntry { Url = "https://www.dr.dk/drtv", InvalidCount = 1137,
+    LastError = "Kataloget kunne ikke verificeres fuldstændigt. Eksisterende titler bevaret. Forældet DR-liste (HTTP 404: Unknown list), side 1. Oprydning er udsat.",
+    InvalidDetails = Enumerable.Range(1,1137).Select(n => $"Titel ({n}): Ingen brugbar HLS · DRM-beskyttet HLS · 404/410 på nogle kvaliteter").ToList() };
+Assert(migration.ReclassifyLegacyDrmReport() && migration.InvalidCount == 0 &&
+    migration.DrmCount == 1137 && migration.SkipDetails.Count == 1137 && migration.LastError == "" &&
+    migration.CatalogWarning.Contains("Unknown list") && !migration.ReclassifyLegacyDrmReport(), "Exact v35 DRM report migration, idempotent");
+var mixedLegacy = new SourceEntry { Url="https://www.dr.dk/drtv", InvalidCount=1, InvalidDetails=new(){"Andre fejl"} };
+Assert(!mixedLegacy.ReclassifyLegacyDrmReport() && mixedLegacy.InvalidCount==1, "Do not reclassify ambiguous failures");
+await WriterTelemetryTests.RunAsync();
 var root = Path.Combine(Path.GetTempPath(), "tiny-tests-" + Guid.NewGuid());
 Directory.CreateDirectory(root);
 try
@@ -171,28 +187,40 @@ try
     config.ExcludedCategories.Clear();
     var diag = new SourceEntry { Url = "https://www.dr.dk/drtv/liste/diagnostics" };
     config.PartialSyncBatchSize = 2;
-    var first = await adapter.ScrapeItemsAsync(diag,http,default);
-    Assert(first.IsPartial && first.CatalogFailed == 2 && first.ProtectedKeys.SequenceEqual(new[]{"drtv:92"}) &&
-        first.InvalidDetails.Any(x => x.Contains("DRM-beskyttet HLS")) &&
-        first.InvalidDetails.Any(x => x.Contains("tom videoliste")), "Stream failure classifications");
+    var diagnosticsProgress = new List<ScrapeProgressUpdate>();
+    var first = await adapter.ScrapeItemsAsync(diag,http,diagnosticsProgress.Add,default);
+    Assert(first.IsPartial && first.CatalogFailed == 0 && first.CatalogUnavailable == 2 &&
+        first.CatalogDrm == 1 && first.CatalogMissingLink == 1 && first.ProtectedKeys.SequenceEqual(new[]{"drtv:92"}) &&
+        first.InvalidDetails.Count == 0 && first.UnavailableDetails.Any(x => x.ItemId == "91" && x.Classification == "drm" && x.Reason.Contains("DRM-beskyttet HLS")) &&
+        first.UnavailableDetails.Any(x => x.ItemId == "92" && x.Classification == "missing-link" && x.Reason.Contains("tom videoliste")) &&
+        diagnosticsProgress.Any(x => x.LatestSkipped?.Contains("DRM-beskyttet HLS") == true && x.LatestError == null),
+        "Availability issues must be classified separately from technical failures");
     diag.SyncProcessedIds = first.ProcessedIds;
     diag.SyncFailedIds = first.FailedIds;
+    diag.SyncDrmIds = first.DrmIds;
+    diag.SyncUnavailableIds = first.UnavailableIds;
     diag.SyncCycleKey = first.CycleKey;
     diag.SyncCatalogJson = first.CatalogJson;
     diag.SyncProtectedKeys = first.ProtectedKeys;
     var last = await new DrtvAdapter().ScrapeItemsAsync(diag,http,default);
-    Assert(!last.IsPartial && last.CatalogProcessed == 4 && last.CatalogFailed == 3 && last.CatalogValid == 1 &&
-        last.InvalidDetails.Single().Contains("DASH-format") && !last.HasUncertainErrors && last.CatalogWarning == "",
-        "Resumed counts must include previous errors and separate them from catalog errors");
-    diag.SyncFailedIds.Clear();
+    Assert(!last.IsPartial && last.CatalogProcessed == 4 && last.CatalogFailed == 0 && last.CatalogValid == 1 &&
+        last.CatalogUnavailable == 3 && last.CatalogDrm == 1 && last.CatalogMissingLink == 2 &&
+        last.UnavailableDetails.Single().Reason.Contains("DASH-format") && !last.HasUncertainErrors && last.CatalogWarning == "",
+        "Resumed counts must include previous availability outcomes and stay separate from technical errors");
+    diag.SyncDrmIds.Clear();
+    diag.SyncUnavailableIds.Clear();
     var legacy = await adapter.ScrapeItemsAsync(diag,http,default);
     Assert(legacy.CatalogUnclassified == 2 && legacy.CatalogProcessed == 4, "Unknown old outcomes should be explicit");
     var mosaic = await adapter.ResolveStreamAsync("99",http,default);
-    Assert(!mosaic.Success && !mosaic.IsConfirmedUnavailable && mosaic.Error.Contains("DRM-beskyttet HLS")
+    Assert(!mosaic.Success && !mosaic.IsConfirmedUnavailable && mosaic.UnavailableKind == StreamUnavailableKind.Drm && mosaic.Error.Contains("DRM-beskyttet HLS")
         && mosaic.Error.Contains("tom videoliste"), "A mixed DRM and empty result must stay protected");
     var drmGone = await adapter.ResolveStreamAsync("100",http,default);
-    Assert(!drmGone.Success && drmGone.IsConfirmedUnavailable && drmGone.Error.Contains("404/410"),
+    Assert(!drmGone.Success && drmGone.IsConfirmedUnavailable && drmGone.UnavailableKind == StreamUnavailableKind.Drm &&
+        drmGone.Error == "Ingen brugbar HLS · DRM-beskyttet HLS · 404/410 på nogle kvaliteter",
         "DRM-only and confirmed missing resolutions must not be exported");
+    var malformed = await adapter.ResolveStreamAsync("103",http,default);
+    Assert(!malformed.Success && !malformed.IsConfirmedUnavailable && malformed.UnavailableKind == StreamUnavailableKind.None &&
+        malformed.Error.Contains("ukendt svarformat"), "A malformed response is technical even when another rendition reports DRM");
     config.PartialSyncBatchSize = 0;
     var metadataMissing = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/metadatamissing" },http,default);
     Assert(metadataMissing.CatalogFailed == 1 && metadataMissing.ProtectedKeys.SequenceEqual(new[] {"drtv:101"}),
@@ -203,10 +231,32 @@ try
     var obsolete = new SourceEntry { Url = "https://www.dr.dk/drtv/liste/obsolete" };
     var incomplete = await adapter.ScrapeItemsAsync(obsolete,http,default);
     Assert(!incomplete.IsPartial && incomplete.HasUncertainErrors &&
-        incomplete.CatalogWarning.Contains("Unknown list") &&
+        !incomplete.HasOnlyRetiredListWarnings && incomplete.CatalogWarning.Contains("Unknown list") && incomplete.CatalogWarning.Contains("[liste stale]") &&
         incomplete.CatalogWarning.Contains("HTTP 500") &&
         incomplete.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] {"96","97"}),
         "Obsolete lists and a later server error must not stop other lists or authorize cleanup");
+    var inline = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/prefetch" },http,default);
+    Assert(inline.HasUncertainErrors && inline.HasOnlyRetiredListWarnings && inline.CatalogWarning.Contains("[liste stale]") &&
+        !inline.CatalogWarning.Contains("[liste prefetched]") &&
+        inline.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] {"104","105"}),
+        "Inline page must supersede its reference; still report actual retired lists and preserve missing titles");
+    var staleResume = new SourceEntry { Url = "https://www.dr.dk/drtv/liste/prefetch" };
+    config.PartialSyncBatchSize = 1;
+    var staleFirst = await adapter.ScrapeItemsAsync(staleResume,http,default);
+    Assert(staleFirst.IsPartial && staleFirst.HasOnlyRetiredListWarnings, "Stale list first batch");
+    staleResume.SyncCatalogWarning = staleFirst.CatalogWarning;
+    staleResume.SyncHasOnlyRetiredListWarnings = staleFirst.HasOnlyRetiredListWarnings;
+    staleResume.SyncHadUncertainErrors = staleFirst.HasUncertainErrors;
+    staleResume.SyncCycleKey = staleFirst.CycleKey;
+    staleResume.SyncCatalogJson = staleFirst.CatalogJson;
+    staleResume.SyncProcessedIds = staleFirst.ProcessedIds;
+    staleResume.SyncValidKeys = staleFirst.ValidKeys;
+    var staleResumedProgress = new List<ScrapeProgressUpdate>();
+    var staleLast = await adapter.ScrapeItemsAsync(staleResume,http,staleResumedProgress.Add,default);
+    Assert(!staleLast.IsPartial && staleLast.HasOnlyRetiredListWarnings && staleLast.HasUncertainErrors &&
+        staleLast.CatalogProcessed == 2 && staleLast.CatalogValid == 2 && staleResumedProgress.All(p => !p.CatalogTotalKnown),
+        "A resumed incomplete inventory is still not known or eligible for broad cleanup");
+    config.PartialSyncBatchSize = 0;
     fake.Repaired = true;
     var repaired = await adapter.ScrapeItemsAsync(obsolete,http,default);
     Assert(!repaired.HasUncertainErrors &&
@@ -277,6 +327,13 @@ sealed class MockDr : HttpMessageHandler
         }
         else if (path.EndsWith("/page") && query.Contains("path=/liste/obsolete&"))
             json = """{"sections":[{"listId":"stale"},{"listId":"temporary"},{"listId":"active"}],"items":[{"id":"96","type":"movie"}]}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/prefetch&"))
+            json = """{"sections":[{"listId":"prefetched"},{"list":{"id":"prefetched","items":[{"id":"104","type":"movie"}],"paging":{"page":1,"totalPages":2}}},{"listId":"stale"}]}""";
+        else if (path.EndsWith("/lists/prefetched"))
+        {
+            status = query.Contains("page=2&") ? HttpStatusCode.OK : HttpStatusCode.NotFound;
+            json = status == HttpStatusCode.OK ? """{"items":[{"id":"105","type":"movie"}]}""" : """{"message":"Unknown list"}""";
+        }
         else if (path.EndsWith("/lists/stale"))
         {
             status = Repaired ? HttpStatusCode.OK : HttpStatusCode.NotFound;
@@ -302,7 +359,8 @@ sealed class MockDr : HttpMessageHandler
             if (path.Contains("/45/") || (path.Contains("/100/") && !query.Contains("resolution=HD-1080")))
                 status = HttpStatusCode.NotFound;
             json = path.Contains("/91/") ? """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"Widevine"}]"""
-                : path.Contains("/100/") || (path.Contains("/99/") && query.Contains("resolution=HD-1080")) ? """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"PlayReady"}]"""
+                : path.Contains("/103/") && !query.Contains("resolution=HD-1080") ? "{}"
+                : path.Contains("/100/") || ((path.Contains("/99/") || path.Contains("/103/")) && query.Contains("resolution=HD-1080")) ? """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"PlayReady"}]"""
                 : path.Contains("/92/") || path.Contains("/99/") ? "[]"
                 : path.Contains("/93/") ? """[{"url":"https://media.dr.dk/test.mpd","format":"dash","drm":"None"}]"""
                 : path.Contains("/94/") ? """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":false}]"""

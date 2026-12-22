@@ -17,6 +17,10 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         : base(applicationPaths, xmlSerializer)
     {
         Instance = this;
+        // Reclassify the last complete v35 report without touching media files.
+        // Changes are persisted on the next ordinary configuration save.
+        foreach (var source in Configuration.Sources ?? new List<SourceEntry>())
+            source.ReclassifyLegacyDrmReport();
     }
 
 

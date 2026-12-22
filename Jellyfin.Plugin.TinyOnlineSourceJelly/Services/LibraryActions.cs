@@ -206,7 +206,7 @@ public static partial class LibraryExporter
             foreach (var ext in new[]{".nfo",".da.vtt","-thumb.jpg"}) CopyOptional(file.Base+ext,dest+ext);
             if (!File.Exists(dest+".da.vtt") && !string.IsNullOrEmpty(stream.SubtitleUrl) && adapter.IsAllowedStreamHost(stream.SubtitleUrl))
             {
-                await TryDownloadAsync(stream.SubtitleUrl,temp,http,true,token);
+                await TryDownloadAsync(stream.SubtitleUrl,temp,http,true,token,null,"undertekster");
                 if (File.Exists(temp)) File.Move(temp,dest+".da.vtt",false);
                 else warnings++;
             }
@@ -241,6 +241,7 @@ public static partial class SyncService
             var token = timeout.Token;
             var count = 0;
             var errors = 0;
+            var warnings = false;
             var completed = "";
             try
             {
@@ -271,12 +272,32 @@ public static partial class SyncService
                             p.CatalogFound = u.CatalogFound;
                             p.CurrentItemTitle = u.CurrentTitle;
                             p.Message = u.Phase;
-                        }),token,null,items.Select(f => f.Id));
-                        if (batch.AbortExport || batch.IsPartial || batch.HasUncertainErrors) errors++;
+                            p.HasCatalogCounts = true;
+                            p.CatalogProcessed = u.CatalogProcessed;
+                            p.CatalogValid = u.CatalogValid;
+                            p.CatalogDrm = u.CatalogDrm;
+                            p.CatalogMissingLink = u.CatalogMissingLink;
+                            p.CatalogUnavailable = u.CatalogUnavailable;
+                            p.CatalogFailed = u.CatalogFailed;
+                            p.CatalogFiltered = u.CatalogFiltered;
+                            p.CatalogUnclassified = u.CatalogUnclassified;
+                            p.CatalogTotalKnown = u.CatalogTotalKnown;
+                            if (!string.IsNullOrEmpty(u.CatalogWarning)) p.CatalogWarning = u.CatalogWarning;
+                        }),token,null,items.Select(f => f.Id), onWorker: (slot, activity) =>
+                            UpdateProgress(p => { if (p.Workers.Length != cfg.EffectiveWorkerCount())
+                                p.Workers = new string[cfg.EffectiveWorkerCount()];
+                                if (slot < p.Workers.Length) p.Workers[slot] = activity; }));
+                        errors += batch.CatalogFailed;
+                        if (batch.IsPartial || batch.HasUncertainErrors)
+                        {
+                            warnings = true;
+                            UpdateProgress(p => p.CatalogWarning = string.IsNullOrEmpty(batch.CatalogWarning) ? batch.ErrorMessage : batch.CatalogWarning);
+                        }
+                        if (batch.AbortExport || (batch.HasUncertainErrors && !batch.HasOnlyRetiredListWarnings)) errors++;
                         if (!batch.AbortExport)
                         {
                             var summary = await LibraryExporter.SyncSourceAsync(cfg.OutputDirectory,cfg.ServerBaseUrl,src,batch.ValidItems,
-                                cfg.SeparateMoviesAndSeriesFolders,false,true,SharedHttp,token);
+                                cfg.SeparateMoviesAndSeriesFolders,false,true,SharedHttp,token,onWriter: ReportWriter);
                             count += summary.AddedCount;
                             src.AddedCount = summary.AddedCount;
                             src.ValidCount = items.Count + summary.AddedCount;
@@ -324,8 +345,9 @@ public static partial class SyncService
             {
                 UpdateProgress(p =>
                 {
-                    p.IsRunning = false; p.HasCompleted = true; p.Success = errors==0;
-                    p.Phase = errors == 0 ? "Færdig" : "Afsluttet med fejl";
+                    p.IsRunning = false; p.HasCompleted = true; p.Success = errors==0; p.HasWarnings = warnings;
+                    p.WriterActivity = ""; p.Workers = Array.Empty<string>();
+                    p.Phase = errors != 0 ? "Afsluttet med fejl" : warnings ? "Færdig med bemærkning" : "Færdig";
                     p.Message = completed.Length > 0 ? completed : $"{count} behandlet · {errors} fejl";
                     p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
                 });

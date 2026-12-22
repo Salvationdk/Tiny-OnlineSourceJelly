@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -25,12 +26,26 @@ public class SyncResultDto
     public int TotalRemoved { get; set; }
 
     public int TotalValid { get; set; }
+    public int TotalUnavailable { get; set; }
+    public bool HasWarnings { get; set; }
 }
 
 public class SyncProgressSnapshot
 {
     public string[] Workers { get; set; } = Array.Empty<string>();
     public int QueuedFiles { get; set; }
+    public string WriterActivity { get; set; } = "";
+    public List<string> WriterEvents { get; set; } = new();
+    public int WorkerLimit { get; set; }
+    public int ServerLogicalCpus { get; set; }
+    public double? ProcessCpuPercent { get; set; }
+    public long ProcessMemoryMb { get; set; }
+    public int CatalogUnavailable { get; set; }
+    public int CatalogDrm { get; set; }
+    public int CatalogMissingLink { get; set; }
+    public string CatalogWarning { get; set; } = "";
+    public bool HasWarnings { get; set; }
+    public List<string> RecentSkipped { get; set; } = new();
     public string Quality { get; set; } = "";
     public bool IsRunning { get; set; }
 
@@ -96,7 +111,33 @@ public static partial class SyncService
     private static Timer? PartialRetryTimer;
     private static DateTime? ScheduledPartialUtc;
     private static string? ScheduledSourceId;
-    private static ILogger? LastLogger;
+    private static long lastResourceSample = 0;
+    private static TimeSpan lastProcessCpu = TimeSpan.Zero;
+    private static double? processCpuPercent;
+    private static long processMemoryMb;
+
+    // Sampling uses server-side process CPU, not browser CPU or an invented network speed.
+    // Normalize to the logical processors available to the Jellyfin process.
+    private static void SampleProcessResources()
+    {
+        var ticks = Stopwatch.GetTimestamp();
+        if (lastResourceSample != 0 && Stopwatch.GetElapsedTime(lastResourceSample, ticks).TotalSeconds < 1) return;
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            var cpu = process.TotalProcessorTime;
+            if (lastResourceSample != 0)
+            {
+                var elapsed = Stopwatch.GetElapsedTime(lastResourceSample, ticks).TotalSeconds;
+                processCpuPercent = Math.Round(Math.Clamp((cpu - lastProcessCpu).TotalSeconds /
+                    (elapsed * Math.Max(1, Environment.ProcessorCount)) * 100, 0, 100), 1);
+            }
+            lastResourceSample = ticks;
+            lastProcessCpu = cpu;
+            processMemoryMb = process.WorkingSet64 / (1024 * 1024);
+        }
+        catch { processCpuPercent = null; processMemoryMb = 0; }
+    }
     private static ILibraryManager? LastLibraryManager;
 
     private static readonly HttpClient SharedHttp = new HttpClient(new HttpClientHandler
@@ -129,7 +170,8 @@ public static partial class SyncService
                     if (config == null || config.CatalogIntervalHours <= 0 || DateTime.UtcNow < retryAfterUtc ||
                         !config.Sources.Any(x => x.Enabled && x.IsSupported()) || GetProgress().IsRunning) return;
                     lock (TimerLock) { if (ScheduledPartialUtc.HasValue) return; }
-                    if (!DateTimeOffset.TryParse(config.LastFullUtc, out var last) ||
+                    var lastText = string.IsNullOrEmpty(config.LastCatalogAttemptUtc) ? config.LastFullUtc : config.LastCatalogAttemptUtc;
+                    if (!DateTimeOffset.TryParse(lastText, out var last) ||
                         last.AddHours(Math.Clamp(config.CatalogIntervalHours, 1, 8760)) > DateTimeOffset.UtcNow) return;
                     retryAfterUtc = DateTime.UtcNow.AddMinutes(15);
                     await RunSyncAsync(null, manager, logger, CancellationToken.None).ConfigureAwait(false);
@@ -198,9 +240,22 @@ public static partial class SyncService
                 ? nextUtc.Value.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
                 : CurrentProgress.NextPartialSyncUtc;
 
+            SampleProcessResources();
             return new SyncProgressSnapshot
             {
                 Workers = CurrentProgress.Workers.ToArray(),
+                WorkerLimit = CurrentProgress.WorkerLimit > 0 ? CurrentProgress.WorkerLimit : Plugin.Instance?.Configuration.EffectiveWorkerCount() ?? 2,
+                WriterActivity = CurrentProgress.WriterActivity,
+                WriterEvents = new List<string>(CurrentProgress.WriterEvents),
+                ServerLogicalCpus = Environment.ProcessorCount,
+                ProcessCpuPercent = processCpuPercent,
+                ProcessMemoryMb = processMemoryMb,
+                CatalogUnavailable = CurrentProgress.CatalogUnavailable,
+                CatalogDrm = CurrentProgress.CatalogDrm,
+                CatalogMissingLink = CurrentProgress.CatalogMissingLink,
+                CatalogWarning = CurrentProgress.CatalogWarning,
+                HasWarnings = CurrentProgress.HasWarnings,
+                RecentSkipped = new List<string>(CurrentProgress.RecentSkipped),
                 QueuedFiles = CurrentProgress.QueuedFiles,
                 Quality = CurrentProgress.Quality,
                 IsRunning = CurrentProgress.IsRunning,
@@ -261,6 +316,28 @@ public static partial class SyncService
             {
                 CurrentProgress.RecentErrors.RemoveAt(0);
             }
+        }
+    }
+
+    private static void ReportWriter(string activity)
+    {
+        lock (ProgressLock)
+        {
+            if (CurrentProgress.WriterActivity == activity) return;
+            CurrentProgress.WriterActivity = activity;
+            if (string.IsNullOrWhiteSpace(activity)) return;
+            CurrentProgress.WriterEvents.Add($"{DateTime.UtcNow:HH:mm:ss} · {activity}");
+            if (CurrentProgress.WriterEvents.Count > 8) CurrentProgress.WriterEvents.RemoveAt(0);
+        }
+    }
+
+    private static void AddRecentSkipped(string detail)
+    {
+        if (string.IsNullOrWhiteSpace(detail)) return;
+        lock (ProgressLock)
+        {
+            CurrentProgress.RecentSkipped.Add(detail);
+            if (CurrentProgress.RecentSkipped.Count > 20) CurrentProgress.RecentSkipped.RemoveAt(0);
         }
     }
 
@@ -457,6 +534,9 @@ public static partial class SyncService
                 p.TotalRemoved = 0;
                 p.TotalInvalid = 0;
                 p.RecentErrors.Clear();
+                p.RecentSkipped.Clear();
+                p.HasWarnings = false;
+                p.CatalogWarning = "";
                 if (string.IsNullOrWhiteSpace(p.StartedUtc))
                 {
                     p.StartedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
@@ -465,12 +545,15 @@ public static partial class SyncService
 
             var result = new SyncResultDto { Success = true };
             var hadAbort = false;
+            var hadCatalogWarning = false;
             var changedStreams = false;
             var totalInvalidOverall = 0;
+            var totalUnavailableOverall = 0;
             TimeSpan? partialDelay = null;
             var partialSourceIds = new List<string>();
 
             var continuingBatch = false;
+            var manualPartial = false;
             for (var sIdx = 0; sIdx < targets.Count; sIdx++)
             {
                 var source = targets[sIdx];
@@ -483,7 +566,13 @@ public static partial class SyncService
                 if (!previousBatch)
                 {
                     source.AddedCount = source.RemovedCount = source.InvalidCount = 0;
-                    if (string.IsNullOrEmpty(source.SyncCycleKey)) source.InvalidDetails = new List<string>();
+                    source.DrmCount = source.MissingLinkCount = source.UnavailableCount = 0;
+                    source.CatalogWarning = "";
+                    if (string.IsNullOrEmpty(source.SyncCycleKey))
+                    {
+                        source.InvalidDetails = new List<string>();
+                        source.SkipDetails = new List<string>();
+                    }
                 }
 
                 UpdateProgress(p =>
@@ -494,6 +583,9 @@ public static partial class SyncService
                     p.CatalogProcessed = 0;
                     p.HasCatalogCounts = true;
                     p.CatalogFailed = p.CatalogFiltered = p.CatalogUnclassified = 0;
+                    p.CatalogDrm = p.CatalogUnavailable = p.CatalogMissingLink = 0;
+                    p.CatalogWarning = "";
+                    p.WriterActivity = "";
                     p.CatalogValid = 0;
                     p.CatalogTotalKnown = false;
                     p.IsExporting = false;
@@ -527,7 +619,8 @@ public static partial class SyncService
                         var baseInvalid = totalInvalidOverall;
                         UpdateProgress(p =>
                         {
-                            p.Workers = Enumerable.Repeat(string.Empty, Math.Clamp(config.WorkerCount, 1, 4)).ToArray();
+                            p.WorkerLimit = config.EffectiveWorkerCount();
+                            p.Workers = Enumerable.Repeat(string.Empty, p.WorkerLimit).ToArray();
                             p.QueuedFiles = 0;
                         });
                         var files = System.Threading.Channels.Channel.CreateUnbounded<MediaItemInfo>();
@@ -539,7 +632,8 @@ public static partial class SyncService
                                 p.ExportedItems = done;
                                 if (p.IsExporting) p.CurrentItemTitle = title;
                                 p.TotalAdded = result.TotalAdded + added;
-                            }), incoming: files.Reader);
+                            }), incoming: files.Reader,
+                            onWriter: ReportWriter);
                         try
                         {
                             scraped = await progressAdapter.ScrapeItemsAsync(
@@ -555,11 +649,15 @@ public static partial class SyncService
                                     p.CurrentItemTitle = upd.CurrentTitle;
                                     p.CatalogFound = upd.CatalogFound;
                                     p.CatalogFailed = Math.Max(p.CatalogFailed, upd.CatalogFailed);
+                                    p.CatalogDrm = Math.Max(p.CatalogDrm, upd.CatalogDrm);
+                                    p.CatalogMissingLink = Math.Max(p.CatalogMissingLink, upd.CatalogMissingLink);
+                                    p.CatalogUnavailable = p.CatalogDrm + p.CatalogMissingLink;
+                                    if (!string.IsNullOrWhiteSpace(upd.CatalogWarning)) p.CatalogWarning = upd.CatalogWarning;
                                     p.CatalogFiltered = Math.Max(p.CatalogFiltered, upd.CatalogFiltered);
                                     p.CatalogUnclassified = Math.Max(p.CatalogUnclassified, upd.CatalogUnclassified);
                                     p.CatalogValid = Math.Max(p.CatalogValid, upd.CatalogValid);
                                     p.CatalogTotalKnown = upd.CatalogTotalKnown;
-                                    p.CatalogProcessed = p.CatalogValid + p.CatalogFailed + p.CatalogFiltered + p.CatalogUnclassified;
+                                    p.CatalogProcessed = p.CatalogValid + p.CatalogFailed + p.CatalogUnavailable + p.CatalogFiltered + p.CatalogUnclassified;
                                     p.TotalValid = baseValid + p.CatalogValid;
                                     p.TotalInvalid = baseInvalid + p.CatalogFailed;
                                     p.Message = upd.TotalItems > 0
@@ -570,6 +668,8 @@ public static partial class SyncService
                                 {
                                     AddRecentError($"{source.Name}: {upd.LatestError}");
                                 }
+                                if (!string.IsNullOrWhiteSpace(upd.LatestSkipped))
+                                    AddRecentSkipped($"{source.Name}: {upd.LatestSkipped}");
                             },
                             cancellationToken, item =>
                             {
@@ -592,7 +692,7 @@ public static partial class SyncService
                         {
                             files.Writer.TryComplete();
                             try { streamed = await writer.ConfigureAwait(false); }
-                            finally { UpdateProgress(p => { p.Workers = Array.Empty<string>(); p.QueuedFiles = 0; }); }
+                            finally { UpdateProgress(p => { p.Workers = Array.Empty<string>(); p.QueuedFiles = 0; p.WriterActivity = ""; }); }
                         }
                     }
                     else
@@ -606,10 +706,18 @@ public static partial class SyncService
                             ? "Synkronisering afbrudt for at beskytte eksisterende bibliotek."
                             : scraped.ErrorMessage;
                         source.InvalidCount = scraped.CatalogFailed;
+                        source.DrmCount = scraped.CatalogDrm;
+                        source.MissingLinkCount = scraped.CatalogMissingLink;
+                        source.UnavailableCount = scraped.CatalogUnavailable;
                         source.AddFailureDetails(scraped.InvalidDetails);
+                        MergeSkipped(source, scraped);
                         plugin.SaveConfiguration();
                         totalInvalidOverall += scraped.CatalogFailed;
-                        UpdateProgress(p => p.TotalInvalid = totalInvalidOverall);
+                        totalUnavailableOverall += scraped.CatalogUnavailable;
+                        result.TotalUnavailable = totalUnavailableOverall;
+                        UpdateProgress(p => { p.TotalInvalid = totalInvalidOverall; p.CatalogFailed = scraped.CatalogFailed;
+                            p.CatalogDrm = scraped.CatalogDrm; p.CatalogMissingLink = scraped.CatalogMissingLink;
+                            p.CatalogUnavailable = scraped.CatalogUnavailable; });
                         AddRecentError($"{source.Name}: {source.LastError}");
                         hadAbort = true;
                         continue;
@@ -621,6 +729,10 @@ public static partial class SyncService
                         p.CatalogProcessed = scraped.CatalogProcessed;
                         p.CatalogValid = scraped.CatalogValid;
                         p.CatalogFailed = scraped.CatalogFailed;
+                        p.CatalogDrm = scraped.CatalogDrm;
+                        p.CatalogMissingLink = scraped.CatalogMissingLink;
+                        p.CatalogUnavailable = scraped.CatalogUnavailable;
+                        p.CatalogWarning = scraped.CatalogWarning;
                         p.CatalogFiltered = scraped.CatalogFiltered;
                         p.CatalogUnclassified = scraped.CatalogUnclassified;
                         p.TotalValid = result.TotalValid + scraped.ValidKeys.Count;
@@ -651,7 +763,9 @@ public static partial class SyncService
                             p.CurrentItemTitle = title;
                             p.TotalAdded = result.TotalAdded + added + (streamed?.AddedCount ?? 0);
                             p.TotalRemoved = result.TotalRemoved + removed;
-                        }), confirmedUnavailableKeys: scraped.IsPartial ? null : scraped.ConfirmedUnavailableKeys).ConfigureAwait(false);
+                        }), confirmedUnavailableKeys: scraped.IsPartial ? null : scraped.ConfirmedUnavailableKeys,
+                        onWriter: ReportWriter).ConfigureAwait(false);
+                    UpdateProgress(p => p.WriterActivity = "");
 
                     exported.AddedCount += streamed?.AddedCount ?? 0;
                     if (source.SyncCycleKey != scraped.CycleKey)
@@ -671,10 +785,17 @@ public static partial class SyncService
                         changedStreams = true;
                     }
                     // Advance the durable cursor only after export and state-file commit.
-                    if (source.SyncCycleKey != scraped.CycleKey) source.InvalidDetails.Clear();
+                    if (source.SyncCycleKey != scraped.CycleKey)
+                    {
+                        source.InvalidDetails.Clear();
+                        source.SkipDetails.Clear();
+                    }
                     source.SyncFilteredIds = scraped.IsPartial ? scraped.FilteredIds : new();
                     source.SyncFailedIds = scraped.IsPartial ? scraped.FailedIds : new();
+                    source.SyncDrmIds = scraped.IsPartial ? scraped.DrmIds : new();
+                    source.SyncUnavailableIds = scraped.IsPartial ? scraped.UnavailableIds : new();
                     source.SyncCatalogWarning = scraped.IsPartial ? scraped.CatalogWarning : "";
+                    source.SyncHasOnlyRetiredListWarnings = scraped.IsPartial && scraped.HasOnlyRetiredListWarnings;
                     source.FilteredCount = scraped.CatalogFiltered;
                     source.UnclassifiedCount = scraped.CatalogUnclassified;
                     source.SyncCycleKey = scraped.IsPartial ? scraped.CycleKey : string.Empty;
@@ -688,9 +809,14 @@ public static partial class SyncService
                     if (scraped.HasUncertainErrors)
                     {
                         var detail = scraped.CatalogWarning;
-                        source.LastError = "Kataloget kunne ikke verificeres fuldstændigt. Eksisterende titler bevaret." + (string.IsNullOrWhiteSpace(detail) ? "" : " " + detail);
-                        AddRecentError($"{source.Name}: {source.LastError}");
-                        hadAbort = true;
+                        source.CatalogWarning = "Kataloget er ikke fuldt verificeret; ukendte eksisterende titler er bevaret." + (string.IsNullOrWhiteSpace(detail) ? "" : " " + detail);
+                        hadCatalogWarning = true;
+                        if (!scraped.HasOnlyRetiredListWarnings)
+                        {
+                            source.LastError = "Teknisk katalogfejl. Se katalogadvarslen.";
+                            hadAbort = true;
+                        }
+                        UpdateProgress(p => { p.HasWarnings = true; p.CatalogWarning = source.CatalogWarning; });
                     }
                     else if (scraped.IsPartial && !config.AutoResumePartialSync && scraped.RecommendedRetryDelay != TimeSpan.Zero)
                     {
@@ -699,15 +825,22 @@ public static partial class SyncService
                     source.AddedCount += exported.AddedCount;
                     source.RemovedCount += exported.RemovedCount;
                     source.InvalidCount = scraped.CatalogFailed;
+                    source.DrmCount = scraped.CatalogDrm;
+                    source.MissingLinkCount = scraped.CatalogMissingLink;
+                    source.UnavailableCount = scraped.CatalogUnavailable;
                     source.AddFailureDetails(scraped.InvalidDetails);
+                    MergeSkipped(source, scraped);
 
                     result.TotalValid += source.ValidCount;
                     result.TotalAdded += exported.AddedCount;
                     result.TotalRemoved += exported.RemovedCount;
                     totalInvalidOverall += scraped.CatalogFailed;
+                    totalUnavailableOverall += scraped.CatalogUnavailable;
+                    result.TotalUnavailable = totalUnavailableOverall;
 
                     var runNextBatch = scraped.IsPartial
                         && scraped.RecommendedRetryDelay == TimeSpan.Zero && scraped.ProcessedIds.Count > 0;
+                    if (scraped.IsPartial && !config.AutoResumePartialSync && !runNextBatch) manualPartial = true;
                     if (scraped.IsPartial && config.AutoResumePartialSync && !runNextBatch)
                     {
                         var delay = scraped.RecommendedRetryDelay
@@ -739,6 +872,7 @@ public static partial class SyncService
                     {
                         // ValidCount is cumulative for this source. Count it only once.
                         totalInvalidOverall -= scraped.CatalogFailed;
+                        totalUnavailableOverall -= scraped.CatalogUnavailable;
                         result.TotalValid -= source.ValidCount;
                         continuingBatch = true;
                         sIdx--;
@@ -747,6 +881,7 @@ public static partial class SyncService
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    UpdateProgress(p => p.WriterActivity = "");
                     source.LastError = $"Synkronisering fejlede ({ex.GetType().Name}). Ingen generel oprydning." ;
                     source.AddFailureDetails(new[] { source.LastError });
                     AddRecentError($"{source.Name}: {source.LastError}");
@@ -773,6 +908,8 @@ public static partial class SyncService
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    hadAbort = true;
+                    AddRecentError("Jellyfin biblioteksscan kunne ikke startes (" + ex.GetType().Name + ").");
                     logger?.LogWarning(ex, "Kunne ikke starte automatisk Jellyfin biblioteksscan.");
                 }
             }
@@ -788,7 +925,12 @@ public static partial class SyncService
                 plugin.SaveConfiguration();
             }
 
-            if (!hadAbort && !hasPartial && config.Sources.Where(x => x.Enabled && x.IsSupported()).All(x => x.SyncCycleKey.Length == 0) &&
+            if (!hasPartial && (string.IsNullOrEmpty(onlySourceId) || targets.Count == config.Sources.Count(x => x.Enabled && x.IsSupported()) || onlySourceId == "__pending__"))
+            {
+                config.LastCatalogAttemptUtc = DateTimeOffset.UtcNow.ToString("O");
+                plugin.SaveConfiguration();
+            }
+            if (!hadAbort && !hadCatalogWarning && totalInvalidOverall == 0 && !hasPartial && config.Sources.Where(x => x.Enabled && x.IsSupported()).All(x => x.SyncCycleKey.Length == 0) &&
                 (string.IsNullOrEmpty(onlySourceId) || targets.Count == config.Sources.Count(x => x.Enabled && x.IsSupported()) || onlySourceId == "__pending__"))
             {
                 config.LastFullUtc = DateTimeOffset.UtcNow.ToString("O");
@@ -799,18 +941,28 @@ public static partial class SyncService
                 ? GetProgress().NextPartialSyncUtc
                 : string.Empty;
 
-            result.Success = !hadAbort;
+            result.TotalUnavailable = totalUnavailableOverall;
+            result.HasWarnings = hadCatalogWarning || manualPartial;
+            result.Success = !hadAbort && totalInvalidOverall == 0;
             if (hasPartial)
             {
                 result.Message = $"Delvis synkronisering gemt ({result.TotalValid} gyldige, {result.TotalAdded} nye). Fortsætter automatisk kl. {nextRunUtcText}.";
             }
-            else if (hadAbort)
+            else if (manualPartial && result.Success)
+            {
+                result.Message = "Delvis synkronisering gemt. Start synkronisering igen for at fortsætte.";
+            }
+            else if (!result.Success)
             {
                 result.Message = $"Synkronisering afsluttet med fejl. {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet. Se de konkrete fejl nedenfor.";
             }
+            else if (hadCatalogWarning)
+            {
+                result.Message = $"Synkronisering færdig med katalogadvarsel: {result.TotalValid} gyldige, {totalUnavailableOverall} utilgængelige. Ukendte titler bevaret.";
+            }
             else
             {
-                result.Message = $"Synkronisering færdig: {result.TotalValid} gyldige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet.";
+                result.Message = $"Synkronisering færdig: {result.TotalValid} gyldige, {totalUnavailableOverall} utilgængelige, {result.TotalAdded} nye, {result.TotalRemoved} fjernet.";
             }
 
             UpdateProgress(p =>
@@ -822,7 +974,10 @@ public static partial class SyncService
                 p.NextPartialSyncUtc = nextRunUtcText;
                 p.IsExporting = false;
                 p.LibraryScanPercent = null;
-                p.Phase = hasPartial ? "Venter på næste batch" : (hadAbort ? "Afsluttet med fejl" : "Færdig");
+                p.Phase = hasPartial ? "Venter på næste batch" : (!result.Success ? "Afsluttet med fejl" : manualPartial ? "Delvis synkronisering gemt" : hadCatalogWarning ? "Færdig med katalogadvarsel" : "Færdig");
+                p.HasWarnings = result.HasWarnings;
+                p.WriterActivity = "";
+                p.Workers = Array.Empty<string>();
                 p.Message = result.Message;
                 p.TotalValid = result.TotalValid;
                 p.TotalAdded = result.TotalAdded;
@@ -840,12 +995,20 @@ public static partial class SyncService
         }
         catch (Exception ex)
         {
-            UpdateProgress(p => { p.IsRunning = false; p.HasCompleted = true; p.Success = false; p.Phase = "Fejl"; p.Message = ex.Message; p.IsExporting = false; p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'"); });
+            UpdateProgress(p => { p.IsRunning = false; p.HasCompleted = true; p.Success = false; p.Phase = "Fejl"; p.Message = $"Synkronisering afbrudt ({ex.GetType().Name})."; p.IsExporting = false; p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'"); });
             throw;
         }
         finally
         {
+            UpdateProgress(p => { p.Workers = Array.Empty<string>(); p.WriterActivity = ""; p.QueuedFiles = 0; });
             SyncLock.Release();
         }
+    }
+
+    private static void MergeSkipped(SourceEntry source, ScrapeResult scraped)
+    {
+        source.SkipDetails = source.SkipDetails.Concat(scraped.UnavailableDetails.Select(item =>
+            $"{item.Title} ({item.ItemId}): {(item.Classification == "drm" ? "DRM-beskyttelse" : "Intet tilgængeligt link")} · {item.Reason}"))
+            .Distinct(StringComparer.Ordinal).ToList();
     }
 }

@@ -26,3 +26,20 @@ Ingen reservation til andre aktive workers ved denne overdragelse. Frigiv selv e
 
 ### Udgivet v1.0.0.35
 [GitHub-release](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/releases/tag/v1.0.0.35), tag commit 6be17be0e7043bf6be05c1559d1ab2a07e1c06e6. [Build 35](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/actions/runs/51065480274) bestod; manifestets MD5 bac968fa7adad38d5ac642aa9620a87b matcher downloadet ZIP; ZIP-integritet og meta.json version/ABI verificeret. Ingen fysisk Jellyfin-test. Næste pakke QA-02: ejeren opdaterer pluginet og afleverer den nye DR-fejllog. Ingen aktiv reservation.
+
+## 22. december kl. 14.35 – fysisk feedback og ny arbejdspakke
+Ejerens v1.0.0.35-log bekræfter en fuld titelkontrol på 5.928: 4.791 godkendte HLS-kandidater, 1.137 utilgængelige (100 % med præcis samme DRM/404/410-kombination), ingen øvrige titelfejl i loggen. Én katalogadvarsel om en ukendt DR-liste (HTTP 404). Det er ikke bevis for afspilning af alle 4.791 titler.
+
+| ID | Ansvar | Status | Område |
+|---|---|---|---|
+| DR-03 | A.I.O. | Implementeret | Klassificér DRM og manglende link separat fra tekniske fejl; bevar komplette logs |
+| DR-04 | A.I.O. | Implementeret lokalt | Undgå redundante opslag af allerede indlæst listeside; diagnosticér ægte udløbet liste med ID; sikker oprydning |
+| UI-01 | A.I.O. | Implementeret | Animation ved faktisk aktivitet, resultatfordeling, målt titeltempo, systeminformation |
+| UI-02 | A.I.O. | Implementeret | Titelworkers og separat serverbaseret eksportworker med aktuelle operationer/historik |
+| PERF-01 | A.I.O. | Implementeret | Manuel 1–8 / Auto (1–4 baseret på serverens tildelte processorer); respekter DR-begrænsninger |
+| REL-02 | A.I.O. | Afventer build | Samlet udgivelse efter integrationstest |
+| QA-03 | Ejer | Afventer | Opdater, kør ny DRTV-sync, vurder log, check animation og manuel/auto |
+
+Teknisk: .NET-regressioner og produktionsbuild er gennemført lokalt. Fixturetest Chromium 138 ved 1280×920, 390×844 og 1024×768 med reduceret bevægelse. Tests dækker 1.137 DRM-resultater separat, overgang af gamle komplette rapporter, korrekt tælling/checkpoint, forældet listeside og allerede prefetch'et liste, 500 og ratebegrænsning, selektiv oprydning, faktisk eksportfase og annullering, autentiske måledata og responsiv UI. Anonymt offentligt DR-katalogopslag fra cloud gav HTTP 403, så den konkrete liste fra brugerens kørsel kan endnu ikke identificeres live. Ved en virkelig ukendt liste er advarsel korrekt og ukendte eksisterende medier bevares. Ingen live NAS-installation eller DRM-omgåelse. Ny full scan vil diagnosticere liste-ID, hvis den fortsat forekommer.
+
+Validering af dashboard kan gentages lokalt: `python3 tests/dashboard_fixture.py /tmp/tlj-fixture.html` og `node tests/dashboard_browser.cjs /tmp/tlj-fixture.html` med Playwright Core og Chromium tilgængelig. Angiv eventuelt miljøvariablerne TLJ_PLAYWRIGHT (modulsti), TLJ_CHROMIUM (browsersti) og TLJ_CHROMIUM_ARGS (JSON-array). Ingen ekstern trafik; alle data er syntetiske. Endelig integreret produktionsbuild: 0 fejl, 0 advarsler; .NET-konsoltests og alle tre browserformater bestod.

@@ -5,3 +5,8 @@
 - Ingen DRM-omgåelse. DRM-only er en dokumenteret årsag til, at pluginet ikke tilbyder titelafspilning. Tvetydige svar behandles som ukendte, ikke permanent udløb.
 - Et ukendt katalog beviser ikke, at tidligere titler er udløbet; gem fuld fejldiagnose. Bevar ukendte og beskyttede titler.
 - Versionsstyring anvender det eksisterende GitHub-releaseworkflow. Ingen ændring af Jellyfin-serverens installation uden ejerens egen handling.
+
+## 2026-12-22 – fysisk feedback fra v1.0.0.35
+- 1.137 DRM/404-kombinationer i den komplette log er utilgængeligt indhold, ikke tekniske fejl. Bevar detaljer og markér særskilt; migrér kun gamle fulde rapporter med entydig præcis årsag og matchende antal. Ægte tekniske fejl forbliver fejl.
+- Forældet DR-liste: fjern redundante kald til første side, når indhold faktisk er prefetch'et. Hvis DR stadig svarer 404 Unknown list, er det en katalogbemærkning med listeidentitet, ikke bevis for udløb af tidligere titler. Fortsæt resten og bevar ukendte eksisterende titler. Offentligt metadataopslag fra cloud afvist med 403; gælder ikke nødvendigvis ejerens server.
+- Vælg workerprofil efter server og netværk. Auto anvender konservativ CPU-heuristik, ikke en fejlagtig automatisk internetmåling. Vis ægte procesmålinger og faktiske arbejdstrin; ingen simulerede fremskridt.

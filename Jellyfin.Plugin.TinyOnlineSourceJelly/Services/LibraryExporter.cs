@@ -58,8 +58,10 @@ public static partial class LibraryExporter
         IEnumerable<string>? protectedKeys = null,
         Action<int, int, string, int, int>? onProgress = null,
         System.Threading.Channels.ChannelReader<MediaItemInfo>? incoming = null,
-        IEnumerable<string>? confirmedUnavailableKeys = null)
+        IEnumerable<string>? confirmedUnavailableKeys = null,
+        Action<string>? onWriter = null)
     {
+        using var writerScope = onWriter == null ? null : new WriterScope(onWriter);
         var summary = new ExportSummary { ValidCount = validItems.Count };
         var sep = Path.DirectorySeparatorChar;
         var rootFull = Path.GetFullPath(outputRoot);
@@ -71,6 +73,7 @@ public static partial class LibraryExporter
         var safeSourceFile = $"{SanitizeName(source.Id, "source", 48)}.json";
         var statePath = Path.Combine(stateDir, safeSourceFile);
 
+        onWriter?.Invoke("Læser eksisterende eksportregister");
         var previous = LoadState(statePath);
         var otherPaths = LoadOtherSourcePaths(stateDir, statePath);
         var current = new Dictionary<string, ExportedEntry>(previous, StringComparer.Ordinal);
@@ -88,8 +91,16 @@ public static partial class LibraryExporter
             foreach (var item in validItems) yield return item;
             if (incoming != null)
             {
-                await foreach (var item in incoming.ReadAllAsync(cancellationToken).ConfigureAwait(false))
-                    yield return item;
+                while (true)
+                {
+                    if (incoming.TryRead(out var item))
+                    {
+                        yield return item;
+                        continue;
+                    }
+                    onWriter?.Invoke("Venter på titler");
+                    if (!await incoming.WaitToReadAsync(cancellationToken).ConfigureAwait(false)) break;
+                }
             }
         }
 
@@ -130,7 +141,8 @@ public static partial class LibraryExporter
                     writtenSeries,
                     writtenSeasons,
                     http,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    onWriter).ConfigureAwait(false);
             }
             else
             {
@@ -142,7 +154,8 @@ public static partial class LibraryExporter
                     item,
                     streamTarget,
                     http,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    onWriter).ConfigureAwait(false);
             }
 
             if (string.IsNullOrWhiteSpace(exportedEntry.ItemDir))
@@ -178,10 +191,11 @@ public static partial class LibraryExporter
             foreach (var remKey in toRemove)
             {
                 var path = EntryPath(current[remKey]);
-                if (!otherPaths.Contains(path) && !retained.Contains(path) &&
-                    DeleteExportedEntry(rootFull, rootPrefix, current[remKey]) && !remKey.StartsWith("retired:", StringComparison.Ordinal))
+                if (!otherPaths.Contains(path) && !retained.Contains(path))
                 {
-                    summary.RemovedCount++;
+                    onWriter?.Invoke("Rydder udløbet eksport op");
+                    if (DeleteExportedEntry(rootFull, rootPrefix, current[remKey]) && !remKey.StartsWith("retired:", StringComparison.Ordinal))
+                        summary.RemovedCount++;
                 }
 
                 current.Remove(remKey);
@@ -190,11 +204,17 @@ public static partial class LibraryExporter
         }
 
         summary.ValidCount = exportedCount;
+        onWriter?.Invoke("Gemmer eksportregister");
         var stateJson = JsonSerializer.Serialize(current, new JsonSerializerOptions { WriteIndented = true });
         var temporaryState = statePath + ".tmp";
         await File.WriteAllTextAsync(temporaryState, stateJson, Utf8NoBom, cancellationToken).ConfigureAwait(false);
         File.Move(temporaryState, statePath, overwrite: true);
         return summary;
+    }
+
+    private sealed class WriterScope(Action<string> notify) : IDisposable
+    {
+        public void Dispose() => notify(string.Empty);
     }
 
     private static async Task<ExportedEntry> ExportMovieAsync(
@@ -205,7 +225,8 @@ public static partial class LibraryExporter
         MediaItemInfo item,
         string streamTarget,
         HttpClient http,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<string>? onWriter)
     {
         var safeId = SanitizeName(item.ItemId, "id", 48);
         var titleRaw = item.Year.HasValue ? $"{item.Title} ({item.Year.Value})" : item.Title;
@@ -221,25 +242,26 @@ public static partial class LibraryExporter
         Directory.CreateDirectory(itemDir);
 
         var baseName = SanitizeName(item.Title, safeId, 80);
+        onWriter?.Invoke("Skriver afspilningslink (.strm)");
         await File.WriteAllTextAsync(Path.Combine(itemDir, $"{baseName}.strm"), streamTarget, Utf8NoBom, cancellationToken).ConfigureAwait(false);
-        WriteMovieNfo(Path.Combine(itemDir, $"{baseName}.nfo"), sourceName, item);
+        WriteMovieNfo(Path.Combine(itemDir, $"{baseName}.nfo"), sourceName, item, onWriter: onWriter);
 
-        await LogoAsync(itemDir,item.Metadata,http,cancellationToken).ConfigureAwait(false);
+        await LogoAsync(itemDir,item.Metadata,http,cancellationToken,onWriter).ConfigureAwait(false);
         if (Options.DownloadCovers && !string.IsNullOrWhiteSpace(item.CoverUrl))
         {
-            await TryDownloadAsync(item.CoverUrl, Path.Combine(itemDir, "poster.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+            await TryDownloadAsync(item.CoverUrl, Path.Combine(itemDir, "poster.jpg"), http, expectWebVtt: false, cancellationToken, onWriter, "coverbillede").ConfigureAwait(false);
         }
 
         if (Options.DownloadBackgrounds && !string.IsNullOrWhiteSpace(item.BackdropUrl) &&
             !string.Equals(item.BackdropUrl, item.CoverUrl, StringComparison.OrdinalIgnoreCase))
         {
-            await TryDownloadAsync(item.BackdropUrl, Path.Combine(itemDir, "fanart.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+            await TryDownloadAsync(item.BackdropUrl, Path.Combine(itemDir, "fanart.jpg"), http, expectWebVtt: false, cancellationToken, onWriter, "baggrundsbillede").ConfigureAwait(false);
         }
 
         if (!string.IsNullOrWhiteSpace(item.SubtitleUrl))
         {
             var lang = string.IsNullOrWhiteSpace(item.SubtitleLanguage) ? "da" : item.SubtitleLanguage;
-            await TryDownloadAsync(item.SubtitleUrl, Path.Combine(itemDir, $"{baseName}.{lang}.vtt"), http, expectWebVtt: true, cancellationToken).ConfigureAwait(false);
+            await TryDownloadAsync(item.SubtitleUrl, Path.Combine(itemDir, $"{baseName}.{lang}.vtt"), http, expectWebVtt: true, cancellationToken, onWriter, "undertekster").ConfigureAwait(false);
         }
 
         return new ExportedEntry
@@ -260,7 +282,8 @@ public static partial class LibraryExporter
         HashSet<string> writtenSeries,
         HashSet<string> writtenSeasons,
         HttpClient http,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<string>? onWriter)
     {
         var safeSeriesId = SanitizeName(string.IsNullOrWhiteSpace(item.SeriesId) ? item.SeriesTitle : item.SeriesId, "serie", 48);
         var seriesTitleRaw = item.SeriesYear.HasValue ? $"{item.SeriesTitle} ({item.SeriesYear.Value})" : item.SeriesTitle;
@@ -284,24 +307,24 @@ public static partial class LibraryExporter
         var seriesKey = $"{item.Provider}:{safeSeriesId}";
         if (writtenSeries.Add(seriesKey))
         {
-            WriteTvShowNfo(Path.Combine(seriesDir, "tvshow.nfo"), sourceName, item);
-            await LogoAsync(seriesDir,item.ShowMetadata,http,cancellationToken).ConfigureAwait(false);
+            WriteTvShowNfo(Path.Combine(seriesDir, "tvshow.nfo"), sourceName, item, onWriter: onWriter);
+            await LogoAsync(seriesDir,item.ShowMetadata,http,cancellationToken,onWriter).ConfigureAwait(false);
             if (Options.DownloadCovers && !string.IsNullOrWhiteSpace(item.SeriesCoverUrl))
             {
-                await TryDownloadAsync(item.SeriesCoverUrl, Path.Combine(seriesDir, "poster.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+                await TryDownloadAsync(item.SeriesCoverUrl, Path.Combine(seriesDir, "poster.jpg"), http, expectWebVtt: false, cancellationToken, onWriter, "seriens coverbillede").ConfigureAwait(false);
             }
 
             if (Options.DownloadBackgrounds && !string.IsNullOrWhiteSpace(item.SeriesBackdropUrl) &&
                 !string.Equals(item.SeriesBackdropUrl, item.SeriesCoverUrl, StringComparison.OrdinalIgnoreCase))
             {
-                await TryDownloadAsync(item.SeriesBackdropUrl, Path.Combine(seriesDir, "fanart.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+                await TryDownloadAsync(item.SeriesBackdropUrl, Path.Combine(seriesDir, "fanart.jpg"), http, expectWebVtt: false, cancellationToken, onWriter, "seriens baggrundsbillede").ConfigureAwait(false);
             }
         }
 
         var seasonKey = $"{seriesKey}:S{seasonNum:D2}";
         if (writtenSeasons.Add(seasonKey))
         {
-            WriteSeasonNfo(Path.Combine(seasonDir, "season.nfo"), seasonNum);
+            WriteSeasonNfo(Path.Combine(seasonDir, "season.nfo"), seasonNum, onWriter: onWriter);
         }
 
         var safeEpId = SanitizeName(item.ItemId, "ep", 40);
@@ -313,19 +336,20 @@ public static partial class LibraryExporter
             ? $"{shortSeries} - S{seasonNum:D2}E{item.EpisodeNumber.Value:D2} - {shortEpTitle} [{safeEpId}]"
             : $"{shortSeries} - S{seasonNum:D2} - {shortEpTitle} [{safeEpId}]";
 
+        onWriter?.Invoke("Skriver afspilningslink (.strm)");
         await File.WriteAllTextAsync(Path.Combine(seasonDir, $"{baseName}.strm"), streamTarget, Utf8NoBom, cancellationToken).ConfigureAwait(false);
-        WriteEpisodeNfo(Path.Combine(seasonDir, $"{baseName}.nfo"), sourceName, item, seasonNum, epTitleClean);
+        WriteEpisodeNfo(Path.Combine(seasonDir, $"{baseName}.nfo"), sourceName, item, seasonNum, epTitleClean, onWriter: onWriter);
 
         var thumbUrl = !string.IsNullOrWhiteSpace(item.BackdropUrl) ? item.BackdropUrl : item.CoverUrl;
         if (Options.DownloadExtras && !string.IsNullOrWhiteSpace(thumbUrl))
         {
-            await TryDownloadAsync(thumbUrl, Path.Combine(seasonDir, $"{baseName}-thumb.jpg"), http, expectWebVtt: false, cancellationToken).ConfigureAwait(false);
+            await TryDownloadAsync(thumbUrl, Path.Combine(seasonDir, $"{baseName}-thumb.jpg"), http, expectWebVtt: false, cancellationToken, onWriter, "afsnitsbillede").ConfigureAwait(false);
         }
 
         if (!string.IsNullOrWhiteSpace(item.SubtitleUrl))
         {
             var lang = string.IsNullOrWhiteSpace(item.SubtitleLanguage) ? "da" : item.SubtitleLanguage;
-            await TryDownloadAsync(item.SubtitleUrl, Path.Combine(seasonDir, $"{baseName}.{lang}.vtt"), http, expectWebVtt: true, cancellationToken).ConfigureAwait(false);
+            await TryDownloadAsync(item.SubtitleUrl, Path.Combine(seasonDir, $"{baseName}.{lang}.vtt"), http, expectWebVtt: true, cancellationToken, onWriter, "undertekster").ConfigureAwait(false);
         }
 
         return new ExportedEntry
@@ -466,7 +490,7 @@ public static partial class LibraryExporter
         Path.GetRelativePath(rootFull, fullPath).Replace('\\', '/');
 
     private static PluginConfiguration Options => Plugin.Instance?.Configuration ?? new();
-    private static void SaveNfo(string path, XDocument doc, SourceMetadata? meta, bool missingOnly = false)
+    private static void SaveNfo(string path, XDocument doc, SourceMetadata? meta, bool missingOnly = false, Action<string>? onWriter = null)
     {
         var root = doc.Root!;
         var cfg = Options;
@@ -509,20 +533,28 @@ public static partial class LibraryExporter
         var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
+            var detail = root.Element("plot") != null ? "titel og beskrivelse" : "titel og metadata";
+            onWriter?.Invoke(root.Name.LocalName switch
+            {
+                "tvshow" => $"Skriver seriemetadata (.nfo): {detail}",
+                "season" => "Skriver sæsonmetadata (.nfo)",
+                "episodedetails" => $"Skriver afsnitsmetadata (.nfo): {detail}",
+                _ => $"Skriver filmmetadata (.nfo): {detail}",
+            });
             doc.Save(tmp);
             File.Move(tmp,path,true);
         }
         finally { File.Delete(tmp); }
     }
 
-    private static async Task LogoAsync(string directory, SourceMetadata metadata, HttpClient http, CancellationToken token)
+    private static async Task LogoAsync(string directory, SourceMetadata metadata, HttpClient http, CancellationToken token, Action<string>? onWriter)
     {
         if (Options.DownloadExtras && new DrtvAdapter().IsAllowedStreamHost(metadata.Logo) &&
             Uri.TryCreate(metadata.Logo, UriKind.Absolute, out var uri) && uri.AbsolutePath.EndsWith(".png",StringComparison.OrdinalIgnoreCase))
-            await TryDownloadAsync(metadata.Logo, Path.Combine(directory,"logo.png"),http,false,token).ConfigureAwait(false);
+            await TryDownloadAsync(metadata.Logo, Path.Combine(directory,"logo.png"),http,false,token,onWriter,"logo").ConfigureAwait(false);
     }
 
-    private static void WriteMovieNfo(string nfoPath, string sourceName, MediaItemInfo item, bool missingOnly = false)
+    private static void WriteMovieNfo(string nfoPath, string sourceName, MediaItemInfo item, bool missingOnly = false, Action<string>? onWriter = null)
     {
         var doc = new XDocument(
             new XDeclaration("1.0", "utf-8", "yes"),
@@ -538,10 +570,10 @@ public static partial class LibraryExporter
                     new XAttribute("default", "true"),
                     $"{item.Provider}:{item.ItemId}")));
 
-        SaveNfo(nfoPath, doc, item.Metadata, missingOnly);
+        SaveNfo(nfoPath, doc, item.Metadata, missingOnly, onWriter);
     }
 
-    private static void WriteTvShowNfo(string nfoPath, string sourceName, MediaItemInfo item, bool missingOnly = false)
+    private static void WriteTvShowNfo(string nfoPath, string sourceName, MediaItemInfo item, bool missingOnly = false, Action<string>? onWriter = null)
     {
         var seriesId = string.IsNullOrWhiteSpace(item.SeriesId) ? item.SeriesTitle : item.SeriesId;
         var doc = new XDocument(
@@ -558,10 +590,10 @@ public static partial class LibraryExporter
                     new XAttribute("default", "true"),
                     $"{item.Provider}:{seriesId}")));
 
-        SaveNfo(nfoPath, doc, item.ShowMetadata, missingOnly);
+        SaveNfo(nfoPath, doc, item.ShowMetadata, missingOnly, onWriter);
     }
 
-    private static void WriteSeasonNfo(string nfoPath, int seasonNumber, bool missingOnly = false)
+    private static void WriteSeasonNfo(string nfoPath, int seasonNumber, bool missingOnly = false, Action<string>? onWriter = null)
     {
         var title = seasonNumber == 0 ? "Ekstra" : $"Sæson {seasonNumber}";
         var doc = new XDocument(
@@ -571,10 +603,10 @@ public static partial class LibraryExporter
                 new XElement("seasonnumber", seasonNumber),
                 new XElement("title", title)));
 
-        SaveNfo(nfoPath, doc, null, missingOnly);
+        SaveNfo(nfoPath, doc, null, missingOnly, onWriter);
     }
 
-    private static void WriteEpisodeNfo(string nfoPath, string sourceName, MediaItemInfo item, int seasonNumber, string episodeTitle, bool missingOnly = false)
+    private static void WriteEpisodeNfo(string nfoPath, string sourceName, MediaItemInfo item, int seasonNumber, string episodeTitle, bool missingOnly = false, Action<string>? onWriter = null)
     {
         var doc = new XDocument(
             new XDeclaration("1.0", "utf-8", "yes"),
@@ -593,15 +625,16 @@ public static partial class LibraryExporter
                     new XAttribute("default", "true"),
                     $"{item.Provider}:{item.ItemId}")));
 
-        SaveNfo(nfoPath, doc, item.Metadata, missingOnly);
+        SaveNfo(nfoPath, doc, item.Metadata, missingOnly, onWriter);
     }
 
-    private static async Task TryDownloadAsync(string url, string destinationPath, HttpClient http, bool expectWebVtt, CancellationToken cancellationToken)
+    private static async Task TryDownloadAsync(string url, string destinationPath, HttpClient http, bool expectWebVtt, CancellationToken cancellationToken, Action<string>? onWriter, string asset)
     {
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0");
+            onWriter?.Invoke($"Henter {asset}");
             using var resp = await http.SendAsync(req, cancellationToken).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
@@ -623,6 +656,7 @@ public static partial class LibraryExporter
                 }
             }
 
+            onWriter?.Invoke($"Gemmer {asset}");
             await File.WriteAllBytesAsync(destinationPath, bytes, cancellationToken).ConfigureAwait(false);
         }
         catch when (!cancellationToken.IsCancellationRequested)

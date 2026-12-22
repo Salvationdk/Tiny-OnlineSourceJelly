@@ -49,7 +49,9 @@ public sealed record ScrapeProgressUpdate(
     int CatalogProcessed = 0,
     int CatalogValid = 0,
     bool CatalogTotalKnown = false,
-    int CatalogFiltered = 0, int CatalogFailed = 0, int CatalogUnclassified = 0);
+    int CatalogFiltered = 0, int CatalogFailed = 0, int CatalogUnclassified = 0,
+    int CatalogUnavailable = 0, int CatalogDrm = 0, int CatalogMissingLink = 0,
+    string? LatestSkipped = null, string? CatalogWarning = null);
 
 public class MediaItemInfo
 {
@@ -113,6 +115,10 @@ public sealed class SourceRateLimitException : Exception
     }
 }
 
+public sealed record UnavailableItemDetail(string ItemId, string Title, string Classification, string Reason);
+
+public enum StreamUnavailableKind { None, Drm, MissingLink }
+
 public class ScrapeResult
 {
     public bool AbortExport { get; set; }
@@ -123,12 +129,19 @@ public class ScrapeResult
 
     public List<string> FilteredIds { get; set; } = new();
     public List<string> FailedIds { get; set; } = new();
+    public List<string> DrmIds { get; set; } = new();
+    public List<string> UnavailableIds { get; set; } = new();
+    public List<UnavailableItemDetail> UnavailableDetails { get; set; } = new();
     public string CatalogWarning { get; set; } = "";
+    public bool HasOnlyRetiredListWarnings { get; set; }
     public int CatalogValid { get; set; }
     public int CatalogFiltered { get; set; }
     public int CatalogFailed { get; set; }
     public int CatalogUnclassified { get; set; }
-    public int CatalogProcessed => CatalogValid + CatalogFiltered + CatalogFailed + CatalogUnclassified;
+    public int CatalogDrm { get; set; }
+    public int CatalogMissingLink { get; set; }
+    public int CatalogUnavailable => CatalogDrm + CatalogMissingLink;
+    public int CatalogProcessed => CatalogValid + CatalogFiltered + CatalogFailed + CatalogUnclassified + CatalogUnavailable;
     public int DiscoveredTotal { get; set; }
 
     public string CycleKey { get; set; } = string.Empty;
@@ -159,6 +172,8 @@ public class StreamResolution
 
     public bool IsConfirmedUnavailable { get; set; }
 
+    public StreamUnavailableKind UnavailableKind { get; set; }
+
     public string StreamUrl { get; set; } = string.Empty;
 
     public string SubtitleUrl { get; set; } = string.Empty;
@@ -171,8 +186,8 @@ public class StreamResolution
     public static StreamResolution Fail(string error) =>
         new StreamResolution { Success = false, Error = error };
 
-    public static StreamResolution Unavailable(string error) =>
-        new StreamResolution { Success = false, IsConfirmedUnavailable = true, Error = error };
+    public static StreamResolution Unavailable(string error, StreamUnavailableKind kind, bool confirmed) =>
+        new StreamResolution { Success = false, IsConfirmedUnavailable = confirmed, UnavailableKind = kind, Error = error };
 
     public static StreamResolution AuthFail(string error) =>
         new StreamResolution { Success = false, IsAuthError = true, Error = error };
