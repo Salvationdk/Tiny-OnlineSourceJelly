@@ -29,6 +29,12 @@ try
         && System.Xml.Linq.XElement.Load(seriesFile).Elements("genre").Count()==2,"Separate 123Movies folders");
     var batch = await LatestMoviesIndex.MergeAsync(indexPath,[new(3,"Batch","2026","",false,false)],default,output:folder123,incremental:true);
     Assert(batch.Length==4 && File.Exists(Path.Combine(folder123,"123MoviesPlay","Film","tmdb-3","movie.nfo")),"Incremental catalog");
+    var seriesTarget = LatestMoviesIndex.Targets(both.Single(x=>x.Series),folder123,["1:2:7","1","1:2:../","2:1:3"]).Single();
+    Assert(seriesTarget.File.EndsWith(Path.Combine("Serier","tmdb-1","Season 02","S02E07.strm")) &&
+        !LatestMoviesIndex.ValidKey("1:1:0"), "Vidy episode folder and key validation");
+    File.WriteAllText(seriesTarget.File,"manual");
+    Assert(LatestMoviesIndex.Targets(both.Single(x=>x.Series),folder123,null).Single().File == seriesTarget.File,"Scheduled episode lookup");
+    File.Delete(seriesTarget.File);
     var manual = Path.Combine(folder123,"123MoviesPlay","Film","tmdb-1","movie.strm");
     File.WriteAllText(manual,"manual");
     var protectedRows = await LatestMoviesIndex.Streams(indexPath,folder123,null,true,default);

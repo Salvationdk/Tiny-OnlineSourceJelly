@@ -169,7 +169,50 @@ internal static class LatestMoviesIndex
         catch (Exception e) when ((e is HttpRequestException or IOException or OperationCanceledException) && !token.IsCancellationRequested) { return 0; }
     }
 
-    internal static async Task<string[]> Streams(string path,string output,Dictionary<int,string>? links,bool cleanup,CancellationToken token)
+    internal static bool ValidKey(string key) => System.Text.RegularExpressions.Regex.IsMatch(key,
+        @"\A[1-9]\d{0,8}(?::(?:0|[1-9]\d{0,2}):[1-9]\d{0,3})?\z");
+
+    internal static IEnumerable<(string Key,string File,string Marker,string Title)> Targets(
+        LatestFilm film,string output,IEnumerable<string>? requested)
+    {
+        var id = film.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var folder = "tmdb-"+id;
+        if (!film.Series)
+        {
+            if (requested == null && !File.Exists(Path.Combine(output,"123MoviesPlay","Film",folder,"movie.strm"))) yield break;
+            if (requested != null && !requested.Contains(id)) yield break;
+            var dir = SafeFolder(output,"Film",folder);
+            yield return (id,Path.Combine(dir,"movie.strm"),Path.Combine(dir,".tiny123"),film.Title);
+            yield break;
+        }
+        if (requested != null)
+        {
+            foreach (var key in requested.Where(k => k.StartsWith(id+":",StringComparison.Ordinal) && ValidKey(k)))
+            {
+                var parts=key.Split(':');
+                var season=parts[1].PadLeft(2,'0');
+                var name="S"+season+"E"+parts[2].PadLeft(2,'0');
+                var dir=SafeFolder(output,"Serier",folder,"Season "+season);
+                yield return (key,Path.Combine(dir,name+".strm"),Path.Combine(dir,".tiny123-"+name),film.Title+" "+name);
+            }
+            yield break;
+        }
+        if (!Directory.Exists(Path.Combine(output,"123MoviesPlay","Serier",folder))) yield break;
+        var show=SafeFolder(output,"Serier",folder);
+        foreach (var seasonDir in Directory.EnumerateDirectories(show,"Season *"))
+        {
+            if (new DirectoryInfo(seasonDir).LinkTarget != null) continue;
+            foreach (var episode in Directory.EnumerateFiles(seasonDir,"S*E*.strm"))
+            {
+                var name=Path.GetFileNameWithoutExtension(episode);
+                var match=System.Text.RegularExpressions.Regex.Match(name,@"^S(\d{2,3})E(\d{2,4})$");
+                if (!match.Success || Path.GetFileName(seasonDir)!="Season "+match.Groups[1].Value) continue;
+                yield return ("",episode,Path.Combine(seasonDir,".tiny123-"+name),film.Title+" "+name);
+            }
+        }
+    }
+
+    internal static async Task<string[]> Streams(string path,string output,Dictionary<string,string>? links,bool cleanup,CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(output) || !File.Exists(path)) return [];
         await Gate.WaitAsync(token).ConfigureAwait(false);
@@ -177,20 +220,16 @@ internal static class LatestMoviesIndex
         {
             var results = new List<string>();
             foreach (var film in await ReadAsync(path,token).ConfigureAwait(false))
+            foreach (var (key,file,marker,title) in Targets(film,output,links?.Keys))
             {
-                if (film.Series || (links != null && !links.ContainsKey(film.Id))) continue;
-                if (links == null && !File.Exists(Path.Combine(output,"123MoviesPlay","Film","tmdb-"+film.Id,"movie.strm"))) continue;
-                var dir = SafeFolder(output,"Film","tmdb-"+film.Id);
-                var file = Path.Combine(dir,"movie.strm");
-                var marker = Path.Combine(dir,".tiny123");
                 if (new FileInfo(file).LinkTarget != null || new FileInfo(marker).LinkTarget != null) continue;
                 static string Stamp(string value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
                 var exists = File.Exists(file);
                 if (!exists && links == null) continue;
                 if (exists && (!File.Exists(marker) || new FileInfo(file).Length > 4096 ||
                     File.ReadAllText(marker)!=Stamp(File.ReadAllText(file))))
-                { results.Add(film.Title+" · eksisterende fil beskyttet"); continue; }
-                var url = links == null ? File.ReadAllText(file) : links[film.Id];
+                { results.Add(title+" · eksisterende fil beskyttet"); continue; }
+                var url = links == null ? File.ReadAllText(file) : links[key];
                 var status = await Check(url,token).ConfigureAwait(false);
                 if (status == 200 && links != null)
                 {
@@ -201,7 +240,7 @@ internal static class LatestMoviesIndex
                 }
                 // A failed signed URL cannot establish that the title left the catalog.
                 var message = status switch { 200 => "stream klar", 401 or 403 or 404 or 410 => "link skal fornyes (HTTP "+status+")", -1 => "ukendt linkformat", -2 => "ukendt playliste", -3 => "videosegment kunne ikke læses", 0 => "netværksfejl", _ => "HTTP "+status };
-                results.Add(film.Title+" · "+message);
+                results.Add(title+" · "+message);
             }
             return results.ToArray();
         }

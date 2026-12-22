@@ -135,10 +135,10 @@ public class TinyOnlineSourceController : ControllerBase
     [HttpPost("LatestMovies/Streams")]
     [Authorize(Policy = "RequiresElevation")]
     [RequestSizeLimit(120000)]
-    public async Task<IActionResult> MovieStreams([FromBody] Dictionary<int,string> links,CancellationToken token,[FromQuery] bool scan = true)
+    public async Task<IActionResult> MovieStreams([FromBody] Dictionary<string,string> links,CancellationToken token,[FromQuery] bool scan = true)
     {
         var plugin = Plugin.Instance!;
-        if (links.Count is 0 or > 100 || links.Values.Any(x => x == null || !LatestMoviesIndex.Allowed(x)) ||
+        if (links.Count is 0 or > 100 || links.Keys.Any(k => !LatestMoviesIndex.ValidKey(k)) || links.Values.Any(x => x == null || !LatestMoviesIndex.Allowed(x)) ||
             string.IsNullOrWhiteSpace(plugin.Configuration.OutputDirectory)) return BadRequest();
         var rows = await LatestMoviesIndex.Streams(plugin.MovieIndexPath,plugin.Configuration.OutputDirectory,links,false,token).ConfigureAwait(false);
         if (scan && plugin.Configuration.TriggerLibraryScan)
