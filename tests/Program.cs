@@ -30,6 +30,10 @@ foreach (var sampleId in new[] { "config", "frame", "lazy" })
     Assert(direct.Best?.Playlist.Contains("https://streamimdb.ru/media/segment.ts") == true &&
         direct.Best.Height == 0, "StreamIMDB direct playlist " + sampleId);
 }
+var paper = await movieSource.Playback("8ksav-paper-tiger",default);
+Assert(paper.Best?.Height == 1080,"Movie player selected over background trailer");
+var emptyPlayer = await movieSource.Playback("empty-player",default);
+Assert(!emptyPlayer.Result.Success && emptyPlayer.Result.Error.StartsWith("Filmafspilleren er hentet"),"Trailer must not cause external iframe warning");
 var outsidePlayer = await movieSource.Playback("external",default);
 Assert(!outsidePlayer.Result.Success && outsidePlayer.Result.Error.Contains("Ekstern iframe"),"StreamIMDB external iframe");
 var brokenPlaylist = await movieSource.Playback("broken",default);
@@ -306,6 +310,16 @@ sealed class MoviePages : HttpMessageHandler
             "/movie/abc-example" => "<title>Watch Example (2025) Online Free | StreamIMDB</title><video><source src='/media/master.m3u8'></video>",
             "/movie/clip" => "<video src='intro.mp4'></video><script><source src='/media/master.m3u8'></script>",
             "/movie/blocked" => null,
+            "/movie/8ksav-paper-tiger" => """
+                <iframe id="cbBgTrailer" src="https://www.youtube.com/embed/example"></iframe>
+                <iframe id="cbMoviePlayer"
+                        src=""
+                        data-src="/embed/movie/1381273"
+                        title="Paper Tiger player"></iframe>
+                """,
+            "/embed/movie/1381273" => "<video src='/media/master.m3u8'></video>",
+            "/movie/empty-player" => "<iframe id='cbBgTrailer' src='https://example.net/trailer'></iframe><iframe id='cbMoviePlayer' src='' data-src='/embed/movie/123'></iframe>",
+            "/embed/movie/123" => "<html></html>",
             "/movie/config" => """<script type="application/json">{"contentUrl":"\/media\/full.m3u8?x=1\u0026y=2"}</script>""",
             "/movie/frame" => "<iframe src='/embed/123'></iframe>",
             "/embed/123" => "<video data-src='../media/full.m3u8'></video>",

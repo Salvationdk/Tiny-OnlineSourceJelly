@@ -121,17 +121,33 @@ public sealed class StreamImdbAdapter : IWebKildeAdapter
                 else reasons.Add("HLS-link på anden vært eller uden HTTPS");
             }
         }
-        Collect(page,raw,html);
+        // StreamIMDB also embeds a background trailer. Its URL and scripts
+        // must never be treated as a movie or an external movie provider.
+        var movieFrame = Regex.Match(html,
+            """<iframe\s(?=[^>]{0,4096}?(?<![\w-])id\s*=\s*["']cbMoviePlayer["'])[^>]{0,4096}>""",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));
+        if (!movieFrame.Success) Collect(page,raw,html);
         if (candidates.Count == 0)
         {
-            foreach (var frame in Links(html,"""<iframe\s[^>]{0,2048}?(?<![\w-])(?:data-)?src\s*=\s*["']([^"']+)["']""").Distinct().Take(3))
+            var frames = movieFrame.Success
+                ? Links(movieFrame.Value,"""\sdata-src\s*=\s*["']([^"']+)["']""")
+                    .Concat(Links(movieFrame.Value,"""\ssrc\s*=\s*["']([^"']+)["']""")).Take(1)
+                : Links(html,"""<iframe\s[^>]{0,2048}?(?<![\w-])(?:data-)?src\s*=\s*["']([^"']+)["']""").Distinct().Take(3);
+            foreach (var frame in frames)
             {
                 if (!Uri.TryCreate(page,frame,out var player)) continue;
                 if (!IsAllowedStreamHost(player.AbsoluteUri)) { reasons.Add("Ekstern iframe"); continue; }
                 if (!Regex.IsMatch(player.AbsolutePath,@"^/(embed|player|watch)(/|$)")) { reasons.Add("Ukendt iframe"); continue; }
                 var embedded = await Read(player.AbsoluteUri,token).ConfigureAwait(false);
                 Collect(player,embedded,Clean(embedded));
-                if (candidates.Count == 0) reasons.Add("Indlejret afspiller uden direkte HLS");
+                if (candidates.Count == 0 && reasons.Count == 0)
+                {
+                    if (Regex.IsMatch(embedded,@"(?i)<iframe\b",RegexOptions.None,TimeSpan.FromSeconds(1)))
+                        reasons.Add("Filmafspilleren indlæser endnu en iframe uden direkte HLS");
+                    else if (embedded.Contains(".m3u8",StringComparison.OrdinalIgnoreCase))
+                        reasons.Add("Filmafspilleren nævner M3U8 i ukendt format");
+                    else reasons.Add("Filmafspilleren er hentet, men indeholder ingen direkte HLS-adresse");
+                }
             }
         }
         foreach (var u in candidates.Take(8))
