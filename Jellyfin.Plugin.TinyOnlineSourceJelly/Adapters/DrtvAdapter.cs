@@ -1787,7 +1787,14 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 return;
             }
             var listId = GetString(node, "listId") ?? ((slot is "list" or "lists" || kind == "list" || node.TryGetProperty("paging", out _)) ? id : null);
-            if (!string.IsNullOrWhiteSpace(listId))
+            // The public catalogue is explicitly requested with sub=Anonymous.
+            // DR's bare Bookmarks widget is a personal-list placeholder, not a
+            // public catalogue page (reported Unknown list, HTTP 404 in QA).
+            // Exclude only the exact empty/reference-only widget, not similarly
+            // named lists or a real inline list containing data/pagination.
+            // Do not register an ignored ID: a later concrete inline list can
+            // still be processed. Other fields/children are walked normally.
+            if (!string.IsNullOrWhiteSpace(listId) && !IsAnonymousBookmarksPlaceholder(node, listId))
             {
                 var newlySeen = listIds.Add(listId);
                 var isInlineList = string.Equals(id, listId, StringComparison.OrdinalIgnoreCase) &&
@@ -1979,6 +1986,32 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         if (items.Count == 0 && !rateLimited && rateLimitError == null)
             rateLimitError = $"Ingen genkendte titler på {pagePath}. Felter: {shape}. Lister: {listIds.Count}, sider: {pagePaths.Count}, serieopslag: {visitedContainers.Count}.";
         return new DiscoveryOutcome(items, rateLimited, retryAfter, rateLimitError, onlyRetired);
+    }
+
+    private static bool IsAnonymousBookmarksPlaceholder(JsonElement node, string listId)
+    {
+        if (!string.Equals(listId, "Bookmarks", StringComparison.OrdinalIgnoreCase))
+            return false;
+        foreach (var name in new[] { "items", "entries" })
+        {
+            if (node.TryGetProperty(name, out var entries) &&
+                entries.ValueKind != JsonValueKind.Null &&
+                (entries.ValueKind != JsonValueKind.Array || entries.GetArrayLength() > 0))
+                return false;
+        }
+        // A concrete pagination claim is evidence of potential catalogue data.
+        // Leave the normal fetch/completeness checks in place for such a list.
+        if (node.TryGetProperty("paging", out var paging) && paging.ValueKind != JsonValueKind.Null)
+        {
+            if (paging.ValueKind != JsonValueKind.Object)
+                return false;
+            if ((ExtractPositiveInt(paging, "totalPages") ?? 0) > 1 ||
+                (ExtractPositiveInt(paging, "total") ?? 0) > 1 ||
+                (ExtractPositiveInt(paging, "page") ?? 0) > 1 ||
+                (ExtractPositiveInt(paging, "totalItems") ?? 0) > 0)
+                return false;
+        }
+        return true;
     }
 
     internal static bool ValidCategory(string slug) =>

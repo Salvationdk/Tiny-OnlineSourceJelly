@@ -264,6 +264,29 @@ try
         !inline.CatalogWarning.Contains("[liste prefetched]") &&
         inline.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] {"104","105"}),
         "Inline page must supersede its reference; still report actual retired lists and preserve missing titles");
+    // Dec 22 physical log: exact anonymous Bookmarks widget is not a
+    // missing public catalogue list. Real public lists must still be verified.
+    var bookmarkProgress = new List<ScrapeProgressUpdate>();
+    var bookmarks = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/bookmark-fixture" },
+        http, bookmarkProgress.Add, default);
+    Assert(!bookmarks.IsPartial && !bookmarks.HasUncertainErrors && bookmarks.CatalogWarning == "" &&
+        bookmarks.CatalogProcessed == 3 && bookmarks.CatalogValid == 3 &&
+        bookmarks.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] {"104","105","106"}) &&
+        fake.BookmarkCalls == 0 && bookmarkProgress.Last().CatalogTotalKnown,
+        "An exact anonymous Bookmarks placeholder must not block a verified public inventory");
+    var bookmarksRealError = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/bookmark-error-fixture" },http,default);
+    Assert(bookmarksRealError.HasUncertainErrors && bookmarksRealError.HasOnlyRetiredListWarnings &&
+        bookmarksRealError.CatalogWarning.Contains("[liste Bookmarks-public]") &&
+        !bookmarksRealError.CatalogWarning.Contains("[liste Bookmarks]") && fake.BookmarkCalls == 0,
+        "Similar-named real lists must still report their 404 and protect unseen items");
+    var emptyBookmarks = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/bookmark-empty-fixture" },http,default);
+    Assert(emptyBookmarks.HasUncertainErrors && emptyBookmarks.CatalogProcessed == 0 && fake.BookmarkCalls == 0,
+        "A catalogue consisting solely of the excluded placeholder is not proof of an empty public catalogue");
+    var actualBookmarks = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/bookmark-data-fixture" },http,default);
+    Assert(actualBookmarks.HasUncertainErrors && actualBookmarks.CatalogWarning.Contains("[liste Bookmarks]") &&
+        actualBookmarks.ValidItems.Any(x => x.ItemId == "104") && fake.BookmarkCalls == 1,
+        "An actual populated inline list named Bookmarks with unverified pages is not an empty placeholder");
+
     var staleResume = new SourceEntry { Url = "https://www.dr.dk/drtv/liste/prefetch" };
     config.PartialSyncBatchSize = 1;
     var staleFirst = await adapter.ScrapeItemsAsync(staleResume,http,default);
@@ -308,6 +331,7 @@ finally { Directory.Delete(root, true); }
 sealed class MockDr : HttpMessageHandler
 {
     public int CatalogCalls { get; private set; }
+    public int BookmarkCalls { get; private set; }
     public bool WaitForWriter, ObservedWrite, Repaired;
     public TaskCompletionSource<bool> Written = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public int Peak;
@@ -349,6 +373,22 @@ sealed class MockDr : HttpMessageHandler
             status = HttpStatusCode.NotFound;
             json = "{}";
         }
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/bookmark-fixture&"))
+            json = """{"sections":[{"listId":"Bookmarks"},{"list":{"id":"bOoKmArKs","items":[],"paging":{"page":1,"totalPages":1}}},{"listId":"bookmark-real"},{"listId":"prefetched"},{"list":{"id":"prefetched","items":[{"id":"104","type":"movie"}],"paging":{"totalPages":2}}}]}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/bookmark-error-fixture&"))
+            json = """{"sections":[{"listId":"Bookmarks"},{"listId":"Bookmarks-public"}],"items":[{"id":"104","type":"movie"}]}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/bookmark-empty-fixture&"))
+            json = """{"sections":[{"listId":"Bookmarks"}]}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/bookmark-data-fixture&"))
+            json = """{"sections":[{"listId":"Bookmarks"},{"list":{"id":"Bookmarks","items":[{"id":"104","type":"movie"}],"paging":{"page":1,"totalPages":2}}}]}""";
+        else if (path.EndsWith("/lists/Bookmarks",StringComparison.OrdinalIgnoreCase) || path.EndsWith("/lists/Bookmarks-public"))
+        {
+            if (path.EndsWith("/lists/Bookmarks",StringComparison.OrdinalIgnoreCase)) BookmarkCalls++;
+            status = HttpStatusCode.NotFound;
+            json = """{"message":"Unknown list"}""";
+        }
+        else if (path.EndsWith("/lists/bookmark-real"))
+            json = """{"items":[{"id":"106","type":"movie"}]}""";
         else if (path.EndsWith("/page") && query.Contains("path=/liste/obsolete&"))
             json = """{"sections":[{"listId":"stale"},{"listId":"temporary"},{"listId":"active"}],"items":[{"id":"96","type":"movie"}]}""";
         else if (path.EndsWith("/page") && query.Contains("path=/liste/prefetch&"))

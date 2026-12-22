@@ -20,3 +20,7 @@
 - Nicolaj vil have samtidig katalog/metadata og diskeksport, uden at vente på hele kataloget eller langsomme titler. Selvstændige grænser, ikke én fælles slider. Start med 12 + 4 til prøve, ikke en påstået optimal profil. Konservativ Auto, ingen kunstig hastighedsmåling.
 - Én langvarig titel må ikke blokere de andre slots; en delt serie eller kolliderende sti må ikke skrives samtidigt. Registrer kun gennemført titel, bevar færdige filer, ingen generel oprydning ved afbrudt inventar. Sikkerhed, rate limit, adgang og DRM uændret.
 - Statuskort har faste tekstfelter (afkortning med fuld tekst ved hover), og SVG tegnes direkte fra reelle workerhandlinger. Ingen animation baseret på køens størrelse alene. Reduceret bevægelse respekteres.
+
+## 2026-12-22 – Bookmarks i anonymt katalog
+- Ejerens log identificerer præcis `Bookmarks`, ikke en ukendt offentlig programliste. Den tomme/referencebaserede widget skal ikke behandles som en offentlig katalogkilde. Filtrér den eksakte ID (case-insensitive) ved discovery, ikke ved generelt at skjule HTTP 404 eller tvinge katalogflag til fuldendt.
+- Bevar almindelig kontrol ved sammenlignelige men andre liste-ID'er, faktisk indlejret indhold og konkret paginering. Andre fejl beskytter fortsat ukendte eksisterende medier. Testen er syntetisk; reel DR-verifikation afventer næste fulde kørsel hos ejeren.
