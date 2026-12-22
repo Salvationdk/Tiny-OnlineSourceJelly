@@ -20,6 +20,10 @@ try
     await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Example","","",true,false),new(2,"Example","2026","",false,true)],default);
     var saved = await LatestMoviesIndex.ReadAsync(indexPath,default);
     Assert(saved.Length == 2 && saved[1].Year == "2025" && saved[1].Detail && saved[1].Latest,"123Movies index merge");
+    await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Example","2025","",false,false,true)],default);
+    var refreshed = await LatestMoviesIndex.MergeAsync(indexPath,[new(2,"Example","2026","",false,true)],default,true);
+    Assert(refreshed.Single(x => x.Latest).Id == 2 && refreshed.Single(x => x.Search).Id == 1 &&
+        refreshed.Single(x => x.Detail).Id == 1,"Refresh latest without deleting search history metadata");
 }
 finally { if (File.Exists(indexPath)) Directory.Delete(Path.GetDirectoryName(indexPath)!,true); }
 using var movieHttp = new HttpClient(new MoviePages());
