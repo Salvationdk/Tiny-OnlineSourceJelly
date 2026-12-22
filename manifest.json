@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.0.0.36",
+        "changelog": "Automatisk build v1.0.0.36",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Salvationdk/Tiny-OnlineSourceJelly/releases/download/v1.0.0.36/tiny-onlinesourcejelly_1.0.0.36.zip",
+        "checksum": "df0890b30c5c090f006ed5c63d735c2d",
+        "timestamp": "2026-12-22T13:42:58Z"
+      },
+      {
         "version": "1.0.0.35",
         "changelog": "Automatisk build v1.0.0.35",
         "targetAbi": "12.4.0.0",
