@@ -1,6 +1,6 @@
 # WORK.md – fælles overdragelse
 
-Opdateret 2026-12-22 af A.I.O. Arbejdsgrundlag: `main`, sidste tidligere udgivelse `v1.0.0.34` (manifestcommit 61b6d07). Nyeste verificerede udgivelse: v1.0.0.36. Nyeste version læses altid fra manifestet og verificeres mod release-aktivet.
+Opdateret 2026-12-22 af A.I.O. Arbejdsgrundlag: `main`, sidste tidligere udgivelse `v1.0.0.34` (manifestcommit 61b6d07). Nyeste verificerede udgivelse: v1.0.0.37. Nyeste version læses altid fra manifestet og verificeres mod release-aktivet.
 
 ## Regler for samarbejde
 - Start med at hente seneste main og læse WORK.md, PLAN.md og DECISIONS.md. Genlæs før ændringer og før push.
@@ -57,9 +57,12 @@ Ejer: workerens konkrete handling skal stå i hvert workerfelt; pause og stop ma
 | STATUS-01 | A.I.O. | Implementeret | Alle workers som egne synlige kort med nuværende og seneste operation, også eksportworker |
 | STATUS-02 | A.I.O. | Implementeret | Bølgen bruger løbende playback-rate, der ikke nulstilles ved polling; stop ved pause/ventetid/stale status |
 | PERF-02 | A.I.O. | Implementeret | Manuel 1–16 workers, Auto 1–8 konservativt efter CPU; DR's retry-begrænsninger bevares |
-| REL-03 | A.I.O. | Afventer build | Samlet udgivelse efter integrationstest |
+| REL-03 | A.I.O. | Udgivet og verificeret | v1.0.0.37, build 37, ZIP + manifest |
 | QA-04 | Ejer | Afventer | Opdater, start sync, tryk Pause, bekræft status og genoptag; tryk Stop separat og bekræft afslutning |
 
 Pause er kooperativ: allerede igangværende I/O færdiggøres; status er "Pause anmodet" indtil enheder er drænet. Stop afbryder aktive HTTP-kald og frigør pausen, stopper planlagt delvis retry og udskyder intervalkørsel, men beholder gennemførte registreringer og tidligere fulde checkpoint. Midlertidige mediefiler skrives nu atomisk, så en afbrydelse ikke afkorter tidligere .strm/cover/undertekst. FFmpeg-download kan stoppes, ikke pauses. Brugerfladen viser kun serverens bekræftede status; ingen påstand om umiddelbart stoppet ved klik. Høj worker-grænse kræver ikke høj CPU; netværk, DR og en enkelt eksportworker kan være flaskehalse. Én release, ingen live serverinstallation.
 
 Testbevis: .NET-regressioner med syntetisk DR-respons og faktisk adapter-/eksportindgang: pause hindrer nye enheder, dræn før IsPaused, genoptag og stop af pauset exporter, bevar færdige registreringer og ukendte filer. Test af kontrollens faktiske retry-service, sen pause, stop/resume og ekstern cancellation. Eksisterende link bevares ved afbrudt atomisk skrivning. 16-slot syntetisk test verificerer mere end 8 samtidige opslag, ikke bare kosmetisk tal. Chromium desktop, mobil og reduceret bevægelse bestod med kontrolknapper, bekræftelser, synlige workerfelter, animeret transform over rigtige frames og hurtigere playbackRate ved flere aktive workers. Ingen fysisk NAS-test.
+
+### Udgivet v1.0.0.37
+[GitHub-release](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/releases/tag/v1.0.0.37), tag commit 59188cad4e2774b578ad7b8b467a43402783a1a8. [Build 37](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/actions/runs/51076030281) bestod; manifestets MD5 e2f08b96a041dcdd20f1370b4fc9d734 matcher downloadet ZIP; ZIP-integritet og meta.json version/ABI verificeret. Ingen fysisk v37-test. QA-04 afventer ejers test af pause, fortsæt, stop, bølgeanimation og arbejdsoverblik. Ingen aktiv reservation.
