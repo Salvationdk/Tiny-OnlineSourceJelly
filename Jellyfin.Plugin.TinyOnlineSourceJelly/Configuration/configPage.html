@@ -157,6 +157,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         <select id="tsjNewProvider" is="emby-select">
                             <option value="auto">Auto-detekter</option>
                             <option value="drtv">DR TV</option>
+                            <option value="streamimdb">StreamIMDB · Film (HLS)</option>
                         </select>
                     </div>
                     <div class="inputContainer" style="margin:0;">
@@ -195,6 +196,11 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     <select id="tsjVideoChoice" is="emby-select" aria-label="Vælg video"></select>
                     <button is="emby-button" type="button" class="raised tsj-action" data-mode="download">Gem video i bibliotek</button>
                     <div id="tsjSearchInfo" role="status"></div>
+                    <details style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
+                        <summary>StreamIMDB · Film (HLS)</summary>
+                        <p>Brug forsiden eller en enkelt /movie/-adresse. Kun direkte HLS-mastere på streamimdb.ru med en læsbar videovariant kan tilføjes. Serier og indlejrede afspillere understøttes ikke. Titler bevares, når de forlader forsiden.</p>
+                        <button type="button" id="tsjStreamSetup">Tilføj StreamIMDB som kilde</button>
+                    </details>
                     <details id="tsjFm" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
                         <summary>FMovies24 · Film og serier</summary>
                         <p>Forsidens titler · Ingen bekræftet HLS-stream. Korte introduktionsklip eksporteres ikke til Jellyfin.</p>
@@ -868,6 +874,16 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         el("tsjCancelEdit").style.display = "";
                         el("tsjNewUrl").focus();
                     });
+                    el("tsjStreamSetup").addEventListener("click", () => {
+                        if (savingEdit || syncBusy || syncStarting) return;
+                        view("0");
+                        el("tsjOpenAdd").click();
+                        el("tsjNewProvider").value = "streamimdb";
+                        el("tsjNewName").value = "StreamIMDB";
+                        el("tsjNewUrl").value = "https://streamimdb.ru/";
+                        el("tsjNewContentType").value = "movies";
+                        el("tsjNewUrl").focus();
+                    });
                     el("tsjFindVideo").addEventListener("click", async () => {
                         const q = el("tsjSearchVideo").value.trim();
                         const info = el("tsjSearchInfo");
@@ -967,7 +983,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         const rawMax = parseInt(page.querySelector("#tsjNewMax").value, 10); const maxItems = isNaN(rawMax) ? 0 : Math.max(0, Math.min(2147483647, rawMax));
 
                         if (!url) {
-                            el("tsjEditNotice").textContent = "Indsæt et DR TV-link eller et ID.";
+                            el("tsjEditNotice").textContent = "Indsæt et kildelink eller et DR TV-id.";
                             return;
                         }
 
@@ -984,6 +1000,14 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                             el("tsjHdf").open = true;
                             el("tsjHdf").scrollIntoView({block:"center"});
                             return;
+                        }
+                        const streamSite = /^https:\/\/streamimdb\.ru(?:\/|$)/i.test(url);
+                        if (streamSite || provider === "streamimdb") {
+                            if (!/^https:\/\/streamimdb\.ru(?:\/movie\/[a-z0-9-]{1,64})?\/?$/i.test(url) || provider === "drtv" || contentFilter === "series") {
+                                el("tsjEditNotice").textContent = "Vælg StreamIMDB eller Auto, tillad film og brug forsiden eller en /movie/-adresse.";
+                                return;
+                            }
+                            if (!name) name = "StreamIMDB";
                         }
                         if (!name) name = "DR TV " + (url.split(/[?#]/)[0].replace(/\/+$/, "").split("/").pop() || "Katalog").replace(/-/g," ");
                         if (editing) return saveEdit({Name:name, Url:url, Provider:provider, ContentFilter:contentFilter, MaxItems:maxItems});

@@ -13,6 +13,17 @@ static void Assert(bool condition, string message)
 // The Jellyfin page loader may interpret JavaScript interpolation as localization.
 var configPage = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "configPage.html"));
 Assert(!configPage.Contains("$" + "{", StringComparison.Ordinal), "Avoid localization tokens inside the plugin page");
+using var movieHttp = new HttpClient(new MoviePages());
+var movieSource = new StreamImdbAdapter(movieHttp);
+var movieScan = await movieSource.ScrapeItemsAsync(new SourceEntry { Url = "https://streamimdb.ru/" },movieHttp,default);
+Assert(movieScan.DiscoveredTotal == 2 && movieScan.ValidItems.Single().Height == 1080 &&
+    movieScan.ValidItems.Single().Title == "Example" && movieScan.CatalogFailed == 1, "StreamIMDB catalog and HLS");
+Assert(!movieSource.CanHandle("https://streamimdb.ru.example/movie/abc") &&
+    !movieSource.IsAllowedStreamHost("https://streamimdb.ru@localhost/film.m3u8"), "StreamIMDB origins");
+var deniedScan = await movieSource.ScrapeItemsAsync(new SourceEntry { Url = "https://streamimdb.ru/movie/blocked" },movieHttp,default);
+Assert(deniedScan.AbortExport && deniedScan.ErrorMessage.Contains("451"),"StreamIMDB preserve on 451");
+var playbackResult = await movieSource.Playback("abc-example",default);
+Assert(playbackResult.Best?.Playlist.Contains("https://streamimdb.ru/media/full.m3u8") == true,"StreamIMDB fresh playback");
 var fm = FMoviesCatalog.Parse("""
     <a href="/movies/proxies-2026-V1623160S/">Proxies <span>MOVIE</span></a>
     <a href="/movies/proxies-2026-V1623160S/">Watch Movie</a>
@@ -271,5 +282,25 @@ sealed class MockDr : HttpMessageHandler
             finally { lock (this) active--; }
         }
         return new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+    }
+}
+
+sealed class MoviePages : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+    {
+        if (request.RequestUri!.Host != "streamimdb.ru") throw new Exception("Unexpected host");
+        string? body = request.RequestUri.AbsolutePath switch
+        {
+            "/" => "<a href='/movie/abc-example'>Film</a><a href='/movie/abc-example'>Duplicate</a><a href='/movie/clip'>Clip</a>",
+            "/movie/abc-example" => "<title>Watch Example (2025) Online Free | StreamIMDB</title><video><source src='/media/master.m3u8'></video>",
+            "/movie/clip" => "<video src='intro.mp4'></video><script><source src='/media/master.m3u8'></script>",
+            "/movie/blocked" => null,
+            "/media/master.m3u8" => "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nfull.m3u8",
+            "/media/full.m3u8" => "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nsegment.ts\n#EXT-X-ENDLIST",
+            _ => throw new Exception("Unexpected path")
+        };
+        return Task.FromResult(new HttpResponseMessage(body == null ? (HttpStatusCode)451 : HttpStatusCode.OK)
+            { Content = new StringContent(body ?? "") });
     }
 }

@@ -111,6 +111,7 @@ public static partial class SyncService
 
     private static readonly IWebKildeAdapter[] Adapters = new IWebKildeAdapter[]
     {
+        new StreamImdbAdapter(),
         new DrtvAdapter(),
     };
 
@@ -637,7 +638,7 @@ public static partial class SyncService
                         streamed == null ? scraped.ValidItems : new List<MediaItemInfo>(),
                         config.SeparateMoviesAndSeriesFolders,
                         config.RemoveInvalidItems,
-                        preserveUnseenPrevious: scraped.IsPartial || scraped.HasUncertainErrors,
+                        preserveUnseenPrevious: adapter is StreamImdbAdapter || scraped.IsPartial || scraped.HasUncertainErrors,
                         SharedHttp,
                         cancellationToken,
                         scraped.ValidKeys,

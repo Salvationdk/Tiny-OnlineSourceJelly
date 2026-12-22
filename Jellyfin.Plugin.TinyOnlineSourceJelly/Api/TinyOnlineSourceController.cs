@@ -43,6 +43,13 @@ public class TinyOnlineSourceController : ControllerBase
             return NotFound("Ukendt adapter.");
         }
 
+        if (adapter is StreamImdbAdapter stream)
+        {
+            var playback = await stream.Playback(itemId,cancellationToken).ConfigureAwait(false);
+            if (playback.Best == null) return NotFound(playback.Result.Error);
+            return Content(playback.Best.Playlist, "application/vnd.apple.mpegurl");
+        }
+
         var resolution = await adapter.ResolveStreamAsync(itemId, SyncService.Http, cancellationToken).ConfigureAwait(false);
         if (!resolution.Success)
         {
