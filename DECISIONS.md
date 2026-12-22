@@ -10,3 +10,8 @@
 - 1.137 DRM/404-kombinationer i den komplette log er utilgængeligt indhold, ikke tekniske fejl. Bevar detaljer og markér særskilt; migrér kun gamle fulde rapporter med entydig præcis årsag og matchende antal. Ægte tekniske fejl forbliver fejl.
 - Forældet DR-liste: fjern redundante kald til første side, når indhold faktisk er prefetch'et. Hvis DR stadig svarer 404 Unknown list, er det en katalogbemærkning med listeidentitet, ikke bevis for udløb af tidligere titler. Fortsæt resten og bevar ukendte eksisterende titler. Offentligt metadataopslag fra cloud afvist med 403; gælder ikke nødvendigvis ejerens server.
 - Vælg workerprofil efter server og netværk. Auto anvender konservativ CPU-heuristik, ikke en fejlagtig automatisk internetmåling. Vis ægte procesmålinger og faktiske arbejdstrin; ingen simulerede fremskridt.
+
+## 2026-12-22 – pause/stop, arbejdskort og kapacitet
+- Brugeren forventer en direkte synkroniseringskontrol, ikke en kildeindstilling, der kun påvirker næste kørsel. Pause dræner aktive enheder og blokerer nye, stop annullerer og forhindrer, at en allerede ventende retry genopliver kørslen. Ingen ubekræftet "stoppet". Afsluttet eksportregistrering bevares.
+- Skriv .strm og binære eksportmedier atomisk; behold gamle gyldige filer, når operationen afbrydes.
+- Titelworkers er egentlige parallelle titelkontroller; filwriter er én separat worker til sikker eksport. Begge skal have nuværende og seneste arbejdsbeskrivelser. Manuel cap 16 og Auto 1–8; ingen automatisk belastningsoptrapning alene ud fra CPU, da netværk/kilde kan være flaskehals.

@@ -12,6 +12,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.TinyOnlineSourceJelly.Configuration;
+using Jellyfin.Plugin.TinyOnlineSourceJelly.Services;
 
 namespace Jellyfin.Plugin.TinyOnlineSourceJelly.Adapters;
 
@@ -178,7 +179,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         Action<ScrapeProgressUpdate>? onProgress,
         CancellationToken cancellationToken,
         Action<MediaItemInfo>? onReady = null, IEnumerable<string>? knownIds = null,
-        Action<int, string>? onWorker = null)
+        Action<int, string>? onWorker = null, SyncRunControl? control = null)
     {
         var result = new ScrapeResult();
         var cfg = Plugin.Instance?.Configuration;
@@ -242,7 +243,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             {
                 if (!ValidCategory(category)) throw new InvalidOperationException("Ugyldig DR-kategori");
                 var skip = await DiscoverItemsAsync("https://www.dr.dk/drtv/kategorier/" + category, int.MaxValue,
-                    "auto", new(StringComparer.OrdinalIgnoreCase), http, null, cancellationToken).ConfigureAwait(false);
+                    "auto", new(StringComparer.OrdinalIgnoreCase), http, null, cancellationToken, control: control).ConfigureAwait(false);
                 if (skip.RateLimited || !string.IsNullOrEmpty(skip.Error) || skip.Items.Count == 0)
                 {
                     result.AbortExport = true;
@@ -259,7 +260,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             try
             {
                 var news = await DiscoverItemsAsync("https://www.dr.dk/drtv" + newsPath, int.MaxValue, "auto",
-                    new(StringComparer.OrdinalIgnoreCase), http, null, cancellationToken).ConfigureAwait(false);
+                    new(StringComparer.OrdinalIgnoreCase), http, null, cancellationToken, control: control).ConfigureAwait(false);
                 if (news.RateLimited) { throttledNews = news; return null; }
                 if (!string.IsNullOrEmpty(news.Error)) return null;
                 return news.Items.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -330,14 +331,15 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         {
             try
             {
-                onWorker?.Invoke(slot, "Metadata · " + candidate.Id);
-                var metadata = await FetchItemMetadataAsync(candidate, seriesByWorker[slot], seasonsByWorker[slot], http, cancellationToken).ConfigureAwait(false);
+                using var unit = await SyncRunControl.EnterAsync(control, cancellationToken).ConfigureAwait(false);
+                onWorker?.Invoke(slot, "Metadata · henter programdata · " + candidate.Id);
+                var metadata = await FetchItemMetadataAsync(candidate, seriesByWorker[slot], seasonsByWorker[slot], http, cancellationToken, phase => onWorker?.Invoke(slot, phase)).ConfigureAwait(false);
                 if (metadata == null || !MatchesContentFilter(metadata.Kind, contentFilter)) return (metadata, null, null);
-                onWorker?.Invoke(slot, "Stream · " + metadata.Title);
+                onWorker?.Invoke(slot, "Stream · kontrollerer link og DRM · " + metadata.Title);
                 var resolved = await ResolveStreamAsync(candidate.Id, http, cancellationToken).ConfigureAwait(false);
                 if (resolved.Success && cfg?.PreferBestHls == true && !string.IsNullOrWhiteSpace(cfg.ServerBaseUrl))
                 {
-                    onWorker?.Invoke(slot, "Kvalitet · " + metadata.Title);
+                    onWorker?.Invoke(slot, "Kvalitet · læser HLS-varianter · " + metadata.Title);
                     var best = await BestHls.ReadAsync(resolved.StreamUrl, http, IsAllowedStreamHost, cancellationToken).ConfigureAwait(false);
                     if (best != null) { metadata.Height = best.Height; metadata.Kbps = best.Kbps; }
                 }
@@ -523,7 +525,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     seriesCache,
                     http,
                     (phase, count) => Publish(new ScrapeProgressUpdate(phase, 0, 0, string.Empty, 0, 0, CatalogFound: count)),
-                    cancellationToken, Enqueue, categories).ConfigureAwait(false);
+                    cancellationToken, Enqueue, categories, control).ConfigureAwait(false);
                 if (!discoveryOutcome.RateLimited && !result.HasUncertainErrors && string.IsNullOrEmpty(discoveryOutcome.Error))
                     source.FoundCategories = categories.OrderBy(x => x).ToList();
                 else source.FoundCategories = source.FoundCategories.Union(categories).OrderBy(x => x).ToList();
@@ -1602,8 +1604,14 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         HttpClient http,
         Action<string, int>? onDiscovery,
         CancellationToken cancellationToken,
-        Action<DiscoveredItem>? onItem = null, HashSet<string>? categories = null)
+        Action<DiscoveredItem>? onItem = null, HashSet<string>? categories = null, SyncRunControl? control = null)
     {
+        async Task<string> ReadPageAsync(string url)
+        {
+            using var unit = await SyncRunControl.EnterAsync(control, cancellationToken).ConfigureAwait(false);
+            return await SendGetStringAsync(url, http, cancellationToken).ConfigureAwait(false);
+        }
+
         var items = new List<DiscoveredItem>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var visitedContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1687,7 +1695,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         try
         {
             onDiscovery?.Invoke("Henter katalogside...", items.Count);
-            pageJson = await SendGetStringAsync(pageUrl, http, cancellationToken).ConfigureAwait(false);
+            pageJson = await ReadPageAsync(pageUrl).ConfigureAwait(false);
         }
         catch (SourceRateLimitException rlEx)
         {
@@ -1763,7 +1771,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             rateLimitError = "Kun offentlige sidelinks kunne læses. Oprydning er udsat.";
             try
             {
-                var html = await SendGetStringAsync("https://www.dr.dk/drtv" + pagePath, http, cancellationToken).ConfigureAwait(false);
+                var html = await ReadPageAsync("https://www.dr.dk/drtv" + pagePath).ConfigureAwait(false);
                 categories?.UnionWith(Categories(html));
                 foreach (Match match in Regex.Matches(html, """(?i)href\s*=\s*["'](?:https://www\.dr\.dk)?/drtv(/(?:liste|serie|saeson|se|program)/[^"'?#\s<>]+)""", RegexOptions.None, TimeSpan.FromSeconds(2)))
                 {
@@ -1782,7 +1790,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             try
             {
                 var childUrl = pageUrl.Replace("path=" + Uri.EscapeDataString(pagePath) + "&", "path=" + Uri.EscapeDataString(next) + "&");
-                using var child = JsonDocument.Parse(await SendGetStringAsync(childUrl, http, cancellationToken).ConfigureAwait(false));
+                using var child = JsonDocument.Parse(await ReadPageAsync(childUrl).ConfigureAwait(false));
                 categories?.UnionWith(Categories(child.RootElement.GetRawText()));
                 Walk(child.RootElement, containerQueue, "root", next.StartsWith("/liste/"));
             }
@@ -1817,7 +1825,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 budget,
                 RecordRateLimit,
                 http,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, control).ConfigureAwait(false);
         }
 
         for (int listIndex = 0; listIndex < pendingLists.Count; listIndex++)
@@ -1837,7 +1845,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 try
                 {
                     var extraContainers = new List<ContainerRef>();
-                    using var doc = JsonDocument.Parse(await SendGetStringAsync(listUrl, http, cancellationToken).ConfigureAwait(false));
+                    using var doc = JsonDocument.Parse(await ReadPageAsync(listUrl).ConfigureAwait(false));
                     var before = items.Count + visitedContainers.Count;
                     categories?.UnionWith(Categories(doc.RootElement.GetRawText()));
                     Walk(doc.RootElement, extraContainers, "root", false, preferInline: false);
@@ -1871,7 +1879,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                             budget,
                             RecordRateLimit,
                             http,
-                            cancellationToken).ConfigureAwait(false);
+                            cancellationToken, control).ConfigureAwait(false);
                     }
                 }
                 catch (SourceRateLimitException rlEx)
@@ -2058,7 +2066,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         DiscoveryBudget budget,
         Action<SourceRateLimitException> onRateLimit,
         HttpClient http,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, SyncRunControl? control)
     {
         if (currentCount() >= maxItems || !visitedContainers.Add(containerId) || budget.ContainerCalls >= MaxContainerCallsPerRun)
         {
@@ -2070,58 +2078,61 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
 
         try
         {
-            using var doc = JsonDocument.Parse(await SendGetStringAsync(url, http, cancellationToken).ConfigureAwait(false));
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
+            List<ContainerRef> nestedContainers = new();
+            using (await SyncRunControl.EnterAsync(control, cancellationToken).ConfigureAwait(false))
             {
-                return;
-            }
-
-            var type = (GetString(root, "type") ?? string.Empty).ToLowerInvariant();
-            if (type is "program" or "movie" or "film" or "programme")
-            {
-                addPlayable(GetString(root, "id"), MediaItemKind.Movie, null, null, null, root);
-                return;
-            }
-
-            if (type == "episode")
-            {
-                var sNum = ExtractSeasonNumber(root, parentSeasonNumber);
-                var eNum = ExtractPositiveInt(root, "episodeNumber");
-                addPlayable(GetString(root, "id"), MediaItemKind.Episode, parentSeries, sNum, eNum, root);
-                return;
-            }
-
-            var currentSeries = parentSeries;
-            var currentSeasonNumber = parentSeasonNumber;
-
-            if (type is "show" or "series")
-            {
-                currentSeries = BuildSeriesMeta(root, containerId);
-                if (Plugin.Instance?.Configuration.ExtendedMetadata != false)
+                using var doc = JsonDocument.Parse(await SendGetStringAsync(url, http, cancellationToken).ConfigureAwait(false));
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
                 {
-                    await SupplementPageAsync(root,containerId,currentSeries.Metadata,http,cancellationToken).ConfigureAwait(false);
-                    currentSeries = currentSeries with { Description = currentSeries.Metadata.Plot };
+                    return;
                 }
-                seriesCache[currentSeries.Id] = currentSeries;
-            }
-            else if (type == "season")
-            {
-                currentSeasonNumber = ExtractSeasonNumber(root, parentSeasonNumber);
-                if (currentSeries == null)
+
+                var type = (GetString(root, "type") ?? string.Empty).ToLowerInvariant();
+                if (type is "program" or "movie" or "film" or "programme")
                 {
-                    var showId = GetString(root, "showId");
-                    if (!string.IsNullOrWhiteSpace(showId))
+                    addPlayable(GetString(root, "id"), MediaItemKind.Movie, null, null, null, root);
+                    return;
+                }
+
+                if (type == "episode")
+                {
+                    var sNum = ExtractSeasonNumber(root, parentSeasonNumber);
+                    var eNum = ExtractPositiveInt(root, "episodeNumber");
+                    addPlayable(GetString(root, "id"), MediaItemKind.Episode, parentSeries, sNum, eNum, root);
+                    return;
+                }
+
+                var currentSeries = parentSeries;
+                var currentSeasonNumber = parentSeasonNumber;
+
+                if (type is "show" or "series")
+                {
+                    currentSeries = BuildSeriesMeta(root, containerId);
+                    if (Plugin.Instance?.Configuration.ExtendedMetadata != false)
                     {
-                        currentSeries = await FetchSeriesMetaAsync(showId, seriesCache, http, cancellationToken).ConfigureAwait(false);
+                        await SupplementPageAsync(root,containerId,currentSeries.Metadata,http,cancellationToken).ConfigureAwait(false);
+                        currentSeries = currentSeries with { Description = currentSeries.Metadata.Plot };
+                    }
+                    seriesCache[currentSeries.Id] = currentSeries;
+                }
+                else if (type == "season")
+                {
+                    currentSeasonNumber = ExtractSeasonNumber(root, parentSeasonNumber);
+                    if (currentSeries == null)
+                    {
+                        var showId = GetString(root, "showId");
+                        if (!string.IsNullOrWhiteSpace(showId))
+                        {
+                            currentSeries = await FetchSeriesMetaAsync(showId, seriesCache, http, cancellationToken).ConfigureAwait(false);
+                        }
                     }
                 }
+
+                CollectChildArray(root, "episodes", contentFilter, currentSeries, currentSeasonNumber, addPlayable, nestedContainers);
+                CollectChildArray(root, "seasons", contentFilter, currentSeries, currentSeasonNumber, addPlayable, nestedContainers);
+
             }
-
-            var nestedContainers = new List<ContainerRef>();
-            CollectChildArray(root, "episodes", contentFilter, currentSeries, currentSeasonNumber, addPlayable, nestedContainers);
-            CollectChildArray(root, "seasons", contentFilter, currentSeries, currentSeasonNumber, addPlayable, nestedContainers);
-
             foreach (var childContainer in nestedContainers)
             {
                 if (currentCount() >= maxItems || budget.ContainerCalls >= MaxContainerCallsPerRun)
@@ -2143,7 +2154,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     budget,
                     onRateLimit,
                     http,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken, control).ConfigureAwait(false);
             }
         }
         catch (SourceRateLimitException rlEx)
@@ -2246,7 +2257,8 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         Dictionary<string, SeriesMeta?> seriesCache,
         Dictionary<string, int?> seasonCache,
         HttpClient http,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<string>? onPhase = null)
     {
         var raw = await ItemJsonAsync(discovered.Id, http, cancellationToken).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(raw);
@@ -2261,10 +2273,16 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var isEpisode = type == "episode" || discovered.Kind == MediaItemKind.Episode || !string.IsNullOrWhiteSpace(showId);
 
         var fullTitle = GetString(root, "title") ?? GetString(root, "contextualTitle") ?? $"DR TV {discovered.Id}";
+        onPhase?.Invoke("Metadata · læser beskrivelse, år og genrer · " + fullTitle);
         var details = SourceMetadata.Read(root);
         details.FillFrom(discovered.Card);
         if (Plugin.Instance?.Configuration.ExtendedMetadata != false)
+        {
+            if (details.Plot.Length == 0 || !details.Fields.ContainsKey("genre") || !details.Fields.ContainsKey("mpaa"))
+                onPhase?.Invoke("Metadata · kontrollerer supplerende beskrivelse/genre · " + fullTitle);
             await SupplementPageAsync(root,discovered.Id,details,http,cancellationToken).ConfigureAwait(false);
+        }
+        onPhase?.Invoke("Metadata · finder billedreferencer · " + fullTitle);
         var desc = details.Plot;
         var year = details.Year;
         var cover = ResolveCoverUrl(root);
@@ -2275,6 +2293,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             var series = discovered.ParentSeries;
             if (series == null || !string.Equals(series.Id, showId, StringComparison.OrdinalIgnoreCase))
             {
+                onPhase?.Invoke("Metadata · henter serieoplysninger · " + fullTitle);
                 series = await FetchSeriesMetaAsync(showId, seriesCache, http, cancellationToken).ConfigureAwait(false);
             }
 
@@ -2286,6 +2305,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     var seasonId = GetString(root, "seasonId");
                     if (!string.IsNullOrWhiteSpace(seasonId))
                     {
+                        onPhase?.Invoke("Metadata · henter sæsonoplysninger · " + fullTitle);
                         seasonNumber = await FetchSeasonNumberAsync(seasonId, seasonCache, http, cancellationToken).ConfigureAwait(false);
                     }
                 }

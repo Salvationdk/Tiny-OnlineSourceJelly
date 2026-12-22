@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.TinyOnlineSourceJelly.Configuration;
+using Jellyfin.Plugin.TinyOnlineSourceJelly.Services;
 
 namespace Jellyfin.Plugin.TinyOnlineSourceJelly.Adapters;
 
@@ -34,7 +35,7 @@ public interface IProgressAwareWebKildeAdapter : IWebKildeAdapter
         Action<ScrapeProgressUpdate>? onProgress,
         CancellationToken cancellationToken,
         Action<MediaItemInfo>? onReady = null, IEnumerable<string>? knownIds = null,
-        Action<int, string>? onWorker = null);
+        Action<int, string>? onWorker = null, SyncRunControl? control = null);
 }
 
 public sealed record ScrapeProgressUpdate(

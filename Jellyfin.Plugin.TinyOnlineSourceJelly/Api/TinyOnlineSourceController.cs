@@ -130,6 +130,11 @@ public class TinyOnlineSourceController : ControllerBase
         return Ok(SyncService.StartSyncInBackground(sourceId, _libraryManager, _logger));
     }
 
+    [HttpPost("Control/{action}")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult Control([FromRoute] string action) =>
+        Ok(SyncService.ControlSync(action));
+
     [HttpGet("Progress")]
     [Authorize(Policy = "RequiresElevation")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]

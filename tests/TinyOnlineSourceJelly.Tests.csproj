@@ -13,5 +13,7 @@
     <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Adapters/IWebKildeAdapter.cs" Link="IWebKildeAdapter.cs" />
     <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Configuration/PluginConfiguration.cs" Link="PluginConfiguration.cs" />
     <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Services/LibraryExporter.cs" Link="LibraryExporter.cs" />
+    <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Services/SyncRunControl.cs" Link="SyncRunControl.cs" />
+    <Compile Include="../Jellyfin.Plugin.TinyOnlineSourceJelly/Services/SyncService.cs" Link="SyncService.cs" />
   </ItemGroup>
 </Project>

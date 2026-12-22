@@ -29,11 +29,11 @@ logSource.AddFailureDetails(new[] { "Fejl 1", "Anden batch" });
 Assert(logSource.InvalidDetails.Count == 1201 && logSource.InvalidDetails[1200] == "Anden batch", "Complete failure log across batches");
 var workerConfig = new PluginConfiguration { WorkerMode = "auto", WorkerCount = 8 };
 Assert(workerConfig.EffectiveWorkerCount(1) == 1 && workerConfig.EffectiveWorkerCount(4) == 2 &&
-    workerConfig.EffectiveWorkerCount(64) == 4, "Conservative bounded auto worker count");
+    workerConfig.EffectiveWorkerCount(64) == 8, "Conservative bounded auto worker count");
 workerConfig.WorkerMode = "manual";
 Assert(workerConfig.EffectiveWorkerCount(2) == 8, "Explicit manual worker choice on slower CPU");
 workerConfig.WorkerCount = 500;
-Assert(workerConfig.EffectiveWorkerCount() == 8, "Bounded worker limit");
+Assert(workerConfig.EffectiveWorkerCount() == 16, "Bounded worker limit");
 var migration = new SourceEntry { Url = "https://www.dr.dk/drtv", InvalidCount = 1137,
     LastError = "Kataloget kunne ikke verificeres fuldstændigt. Eksisterende titler bevaret. Forældet DR-liste (HTTP 404: Unknown list), side 1. Oprydning er udsat.",
     InvalidDetails = Enumerable.Range(1,1137).Select(n => $"Titel ({n}): Ingen brugbar HLS · DRM-beskyttet HLS · 404/410 på nogle kvaliteter").ToList() };
@@ -43,6 +43,8 @@ Assert(migration.ReclassifyLegacyDrmReport() && migration.InvalidCount == 0 &&
 var mixedLegacy = new SourceEntry { Url="https://www.dr.dk/drtv", InvalidCount=1, InvalidDetails=new(){"Andre fejl"} };
 Assert(!mixedLegacy.ReclassifyLegacyDrmReport() && mixedLegacy.InvalidCount==1, "Do not reclassify ambiguous failures");
 await WriterTelemetryTests.RunAsync();
+await AtomicWriteTests.RunAsync();
+await SyncControlTests.RunAsync();
 var root = Path.Combine(Path.GetTempPath(), "tiny-tests-" + Guid.NewGuid());
 Directory.CreateDirectory(root);
 try
@@ -70,7 +72,8 @@ try
     var workerEvents = new System.Collections.Concurrent.ConcurrentQueue<(int Slot,string Activity)>();
     var category = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/kategorier/f" }, http, null, default,
         onWorker: (slot,activity) => workerEvents.Enqueue((slot,activity)));
-    Assert(workerEvents.Count(e => e.Activity.StartsWith("Metadata")) == 3 &&
+    Assert(workerEvents.Count(e => e.Activity.StartsWith("Metadata · henter programdata")) == 3 &&
+        workerEvents.Count(e => e.Activity.StartsWith("Metadata · finder billedreferencer")) == 3 &&
         workerEvents.Count(e => e.Activity.StartsWith("Stream")) == 3 &&
         workerEvents.Select(e => e.Slot).Distinct().Count() == 2 &&
         workerEvents.GroupBy(e => e.Slot).All(g => g.Last().Activity.Length == 0), "Live worker status did not reset");
@@ -137,6 +140,17 @@ try
     Assert(fake.Peak == 4, "Expected four concurrent workers");
     Assert(all.Count == 43, "Expected 43 playable titles");
     Assert(fake.CatalogCalls == 1, "Catalog should be reused between batches");
+    var stressFake = new MockDr();
+    using (var stressHttp = new HttpClient(stressFake))
+    {
+        config.WorkerMode = "manual"; config.WorkerCount = 16;
+        var stressSlots = new System.Collections.Concurrent.ConcurrentQueue<int>();
+        var stress = await new DrtvAdapter().ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv" },
+            stressHttp, null, default, onWorker: (slot, job) => { if (!string.IsNullOrEmpty(job)) stressSlots.Enqueue(slot); });
+        Assert(stress.CatalogProcessed == 20 && stressSlots.Distinct().Count() == 16 &&
+            stressFake.Peak <= 16 && stressFake.Peak > 8, "16 workers must be real concurrent slots, not a cosmetic setting");
+        config.WorkerCount = 4;
+    }
     Assert(!File.Exists(stale), "Removed title not cleaned up");
     Assert(File.Exists(Path.Combine(Path.GetDirectoryName(stale)!, "manual.mp4")), "User media was deleted");
     Assert(File.Exists(uncertain), "Temporary error should preserve old title");

@@ -101,13 +101,13 @@ public static partial class LibraryExporter
         return changed;
     }
 
-    internal static async Task<string> CoverageAsync(SourceEntry source, ILibraryManager? manager, CancellationToken token)
+    internal static async Task<string> CoverageAsync(SourceEntry source, ILibraryManager? manager, CancellationToken token, SyncRunControl? control = null)
     {
         int total = 0, year = 0, genre = 0, plot = 0, people = 0, covers = 0, age = 0, updated = 0, errors = 0;
         var shows = new HashSet<string>(StringComparer.Ordinal);
         foreach (var f in RegisteredFiles(source))
         {
-            token.ThrowIfCancellationRequested();
+            using var unit = await SyncRunControl.EnterAsync(control, token).ConfigureAwait(false);
             total++;
             if (File.Exists(f.Episode ? f.Base+"-thumb.jpg" : Path.Combine(Path.GetDirectoryName(f.Base)!,"poster.jpg"))) covers++;
             try
@@ -233,12 +233,18 @@ public static partial class SyncService
     {
         if (mode is not ("metadata" or "missing" or "quality" or "new" or "download"))
             return new() { Message = "Ukendt handling" };
-        if (!SyncLock.Wait(0)) return new() { Message = "Vent til den aktive opgave er færdig." };
-        ResetProgress();
+        SyncRunControl? control;
+        lock (RunLock)
+        {
+            if (scheduledRetry?.Paused == true) return new() { Message = "Genoptag eller stop den pausede synkronisering først." };
+            control = ReserveLocked(supportsPause: mode != "download", clearRetry: false);
+        }
+        if (control == null) return new() { Message = "Vent til den aktive opgave er færdig." };
         _ = Task.Run(async () =>
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromHours(12));
-            var token = timeout.Token;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, control.Token);
+            var token = linked.Token;
             var count = 0;
             var errors = 0;
             var warnings = false;
@@ -253,7 +259,9 @@ public static partial class SyncService
                 if (sources.Count == 0) throw new InvalidOperationException("Ingen aktiv kilde.");
                 foreach (var src in sources)
                 {
-                    var items = LibraryExporter.RegisteredFiles(src).Where(x => !download || x.Id == id).ToList();
+                    List<LibraryExporter.Registered> items;
+                    using (await control.EnterAsync(token).ConfigureAwait(false))
+                        items = LibraryExporter.RegisteredFiles(src).Where(x => !download || x.Id == id).ToList();
                     if (download && items.Count != 1) throw new InvalidOperationException("Titlen findes ikke længere.");
                     UpdateProgress(p =>
                     {
@@ -284,9 +292,11 @@ public static partial class SyncService
                             p.CatalogTotalKnown = u.CatalogTotalKnown;
                             if (!string.IsNullOrEmpty(u.CatalogWarning)) p.CatalogWarning = u.CatalogWarning;
                         }),token,null,items.Select(f => f.Id), onWorker: (slot, activity) =>
-                            UpdateProgress(p => { if (p.Workers.Length != cfg.EffectiveWorkerCount())
-                                p.Workers = new string[cfg.EffectiveWorkerCount()];
-                                if (slot < p.Workers.Length) p.Workers[slot] = activity; }));
+                            {
+                                UpdateProgress(p => { if (p.Workers.Length != cfg.EffectiveWorkerCount())
+                                    p.Workers = new string[cfg.EffectiveWorkerCount()]; });
+                                ReportTitleWorker(slot, activity);
+                            }, control: control);
                         errors += batch.CatalogFailed;
                         if (batch.IsPartial || batch.HasUncertainErrors)
                         {
@@ -297,7 +307,7 @@ public static partial class SyncService
                         if (!batch.AbortExport)
                         {
                             var summary = await LibraryExporter.SyncSourceAsync(cfg.OutputDirectory,cfg.ServerBaseUrl,src,batch.ValidItems,
-                                cfg.SeparateMoviesAndSeriesFolders,false,true,SharedHttp,token,onWriter: ReportWriter);
+                                cfg.SeparateMoviesAndSeriesFolders,false,true,SharedHttp,token,onWriter: ReportWriter,control: control);
                             count += summary.AddedCount;
                             src.AddedCount = summary.AddedCount;
                             src.ValidCount = items.Count + summary.AddedCount;
@@ -306,7 +316,7 @@ public static partial class SyncService
                     }
                     else foreach (var file in items)
                     {
-                        token.ThrowIfCancellationRequested();
+                        using var unit = await control.EnterAsync(token).ConfigureAwait(false);
                         UpdateProgress(p => p.CurrentItemTitle = Path.GetFileName(file.Base));
                         if (download)
                         {
@@ -331,8 +341,9 @@ public static partial class SyncService
                         }
                         UpdateProgress(p => { p.CatalogProcessed++; p.TotalValid = count; p.TotalInvalid = errors; p.Message = $"{count} behandlet · {errors} fejl"; });
                     }
-                    if (!download && mode != "quality") src.MetadataStatus = await LibraryExporter.CoverageAsync(src, manager, token).ConfigureAwait(false);
+                    if (!download && mode != "quality") src.MetadataStatus = await LibraryExporter.CoverageAsync(src, manager, token, control).ConfigureAwait(false);
                 }
+                using var completedUnit = await control.EnterAsync(token).ConfigureAwait(false);
                 if (!download) plugin.SaveConfiguration();
                 if (count > 0 && cfg.TriggerLibraryScan) manager.QueueLibraryScan();
             }
@@ -351,7 +362,7 @@ public static partial class SyncService
                     p.Message = completed.Length > 0 ? completed : $"{count} behandlet · {errors} fejl";
                     p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
                 });
-                SyncLock.Release();
+                await ReleaseRunAsync(control).ConfigureAwait(false);
             }
         });
         return new() { Started = true, Success = true, Message = "Opgaven er startet." };

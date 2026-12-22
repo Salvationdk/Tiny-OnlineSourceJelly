@@ -46,3 +46,20 @@ Validering af dashboard kan gentages lokalt: `python3 tests/dashboard_fixture.py
 
 ### Udgivet v1.0.0.36
 [GitHub-release](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/releases/tag/v1.0.0.36), tag commit 7d66cdc62ef9e133f8b2ee288ba71c75c47f0320. [Build 36](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/actions/runs/51072478940) bestod; manifestets MD5 df0890b30c5c090f006ed5c63d735c2d matcher downloadet ZIP; ZIP-integritet og meta.json version/ABI verificeret. Ingen fysisk v36-test. Næste pakke QA-03 afventer ejerens nye fulde DRTV-log og test af arbejdsoverblik. Ingen aktiv reservation.
+
+## 22. december kl. 14.52 – anden fysiske feedback
+Ejer: workerens konkrete handling skal stå i hvert workerfelt; pause og stop mangler; bølgen bevæger sig ikke i den observerede arbejdsrytme. Ejer måler cirka 10 % CPU ved otte workers (observation, ikke en benchmark).
+
+| ID | Ansvar | Status | Område |
+|---|---|---|---|
+| CTRL-01 | A.I.O. | Implementeret | Admin pause, fortsæt og stop af kørsel; også ventende automatisk retry |
+| CTRL-02 | A.I.O. | Implementeret | Dræn aktive enheder før pause; afbryd med cancellation; bevar komplette eksportregistreringer |
+| STATUS-01 | A.I.O. | Implementeret | Alle workers som egne synlige kort med nuværende og seneste operation, også eksportworker |
+| STATUS-02 | A.I.O. | Implementeret | Bølgen bruger løbende playback-rate, der ikke nulstilles ved polling; stop ved pause/ventetid/stale status |
+| PERF-02 | A.I.O. | Implementeret | Manuel 1–16 workers, Auto 1–8 konservativt efter CPU; DR's retry-begrænsninger bevares |
+| REL-03 | A.I.O. | Afventer build | Samlet udgivelse efter integrationstest |
+| QA-04 | Ejer | Afventer | Opdater, start sync, tryk Pause, bekræft status og genoptag; tryk Stop separat og bekræft afslutning |
+
+Pause er kooperativ: allerede igangværende I/O færdiggøres; status er "Pause anmodet" indtil enheder er drænet. Stop afbryder aktive HTTP-kald og frigør pausen, stopper planlagt delvis retry og udskyder intervalkørsel, men beholder gennemførte registreringer og tidligere fulde checkpoint. Midlertidige mediefiler skrives nu atomisk, så en afbrydelse ikke afkorter tidligere .strm/cover/undertekst. FFmpeg-download kan stoppes, ikke pauses. Brugerfladen viser kun serverens bekræftede status; ingen påstand om umiddelbart stoppet ved klik. Høj worker-grænse kræver ikke høj CPU; netværk, DR og en enkelt eksportworker kan være flaskehalse. Én release, ingen live serverinstallation.
+
+Testbevis: .NET-regressioner med syntetisk DR-respons og faktisk adapter-/eksportindgang: pause hindrer nye enheder, dræn før IsPaused, genoptag og stop af pauset exporter, bevar færdige registreringer og ukendte filer. Test af kontrollens faktiske retry-service, sen pause, stop/resume og ekstern cancellation. Eksisterende link bevares ved afbrudt atomisk skrivning. 16-slot syntetisk test verificerer mere end 8 samtidige opslag, ikke bare kosmetisk tal. Chromium desktop, mobil og reduceret bevægelse bestod med kontrolknapper, bekræftelser, synlige workerfelter, animeret transform over rigtige frames og hurtigere playbackRate ved flere aktive workers. Ingen fysisk NAS-test.

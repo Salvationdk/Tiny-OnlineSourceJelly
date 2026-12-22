@@ -33,8 +33,11 @@ public class SyncResultDto
 public class SyncProgressSnapshot
 {
     public string[] Workers { get; set; } = Array.Empty<string>();
+    public string[] WorkerLastActivities { get; set; } = Array.Empty<string>();
     public int QueuedFiles { get; set; }
     public string WriterActivity { get; set; } = "";
+    public string WriterItemTitle { get; set; } = "";
+    public string WriterLastActivity { get; set; } = "";
     public List<string> WriterEvents { get; set; } = new();
     public int WorkerLimit { get; set; }
     public int ServerLogicalCpus { get; set; }
@@ -48,6 +51,13 @@ public class SyncProgressSnapshot
     public List<string> RecentSkipped { get; set; } = new();
     public string Quality { get; set; } = "";
     public bool IsRunning { get; set; }
+    public bool IsStopped { get; set; }
+    public bool PauseRequested { get; set; }
+    public bool StopRequested { get; set; }
+    public bool IsPaused { get; set; }
+    public bool CanPause { get; set; }
+    public bool CanResume { get; set; }
+    public bool CanStop { get; set; }
 
     public bool HasCompleted { get; set; }
 
@@ -105,12 +115,15 @@ public static partial class SyncService
 {
     private static readonly SemaphoreSlim SyncLock = new SemaphoreSlim(1, 1);
     private static readonly object ProgressLock = new object();
-    private static readonly object TimerLock = new object();
+    // Synchronizes reservation, retry dispatch and control requests. Only
+    // acquire ProgressLock after this lock, never the opposite.
+    private static readonly object RunLock = new object();
 
     private static SyncProgressSnapshot CurrentProgress = new SyncProgressSnapshot();
     private static Timer? PartialRetryTimer;
-    private static DateTime? ScheduledPartialUtc;
-    private static string? ScheduledSourceId;
+    private sealed record PendingRetry(string? SourceId, DateTime DueUtc, ILogger? Logger, bool Paused);
+    private static PendingRetry? scheduledRetry;
+    private static SyncRunControl? activeRun;
     private static long lastResourceSample = 0;
     private static TimeSpan lastProcessCpu = TimeSpan.Zero;
     private static double? processCpuPercent;
@@ -160,21 +173,27 @@ public static partial class SyncService
 
     public static void StartIntervalTimer(ILibraryManager manager, ILogger logger)
     {
-        lock (TimerLock)
+        lock (RunLock)
         {
             intervalTimer ??= new Timer(async _ =>
             {
                 try
                 {
                     var config = Plugin.Instance?.Configuration;
-                    if (config == null || config.CatalogIntervalHours <= 0 || DateTime.UtcNow < retryAfterUtc ||
+                    if (config == null || config.CatalogIntervalHours <= 0 ||
                         !config.Sources.Any(x => x.Enabled && x.IsSupported()) || GetProgress().IsRunning) return;
-                    lock (TimerLock) { if (ScheduledPartialUtc.HasValue) return; }
                     var lastText = string.IsNullOrEmpty(config.LastCatalogAttemptUtc) ? config.LastFullUtc : config.LastCatalogAttemptUtc;
                     if (!DateTimeOffset.TryParse(lastText, out var last) ||
                         last.AddHours(Math.Clamp(config.CatalogIntervalHours, 1, 8760)) > DateTimeOffset.UtcNow) return;
-                    retryAfterUtc = DateTime.UtcNow.AddMinutes(15);
-                    await RunSyncAsync(null, manager, logger, CancellationToken.None).ConfigureAwait(false);
+                    SyncRunControl? control;
+                    lock (RunLock)
+                    {
+                        if (scheduledRetry != null || DateTime.UtcNow < retryAfterUtc) return;
+                        control = ReserveLocked();
+                        if (control == null) return;
+                        retryAfterUtc = DateTime.UtcNow.AddMinutes(15);
+                    }
+                    await RunSyncInternalAsync(null, manager, logger, CancellationToken.None, control).ConfigureAwait(false);
                 }
                 catch (Exception ex) { logger.LogError(ex, "Fejl under planlagt katalogscan"); }
             }, null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
@@ -228,24 +247,33 @@ public static partial class SyncService
 
     public static SyncProgressSnapshot GetProgress()
     {
+        lock (RunLock)
         lock (ProgressLock)
         {
-            DateTime? nextUtc;
-            lock (TimerLock)
-            {
-                nextUtc = ScheduledPartialUtc;
-            }
-
-            var nextText = nextUtc.HasValue
-                ? nextUtc.Value.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
-                : CurrentProgress.NextPartialSyncUtc;
+            var control = activeRun;
+            var pending = scheduledRetry;
+            var status = control?.Status ?? default;
+            var isPaused = status.IsPaused || (control == null && pending?.Paused == true);
+            var pauseRequested = status.PauseRequested || (control == null && pending?.Paused == true);
+            var stopping = status.StopRequested;
+            var nextText = pending is { Paused: false } ? pending.DueUtc.ToString("yyyy-MM-dd HH:mm:ss 'UTC'") : "";
+            var canPause = control != null ? control.SupportsPause && CurrentProgress.IsRunning && !pauseRequested && !stopping : pending is { Paused: false };
+            var canResume = control != null ? pauseRequested && !stopping : pending?.Paused == true;
+            var canStop = control != null ? CurrentProgress.IsRunning && !stopping : pending != null;
+            var overrideState = stopping ? ("Stopper…", "Stop er anmodet. Afventer afslutning af igangværende arbejde.")
+                : isPaused ? ("På pause", "Synkroniseringen er sat på pause.")
+                : pauseRequested ? ("Sætter på pause…", "Afventer, at igangværende arbejde er færdigt.")
+                : (CurrentProgress.Phase, CurrentProgress.Message);
 
             SampleProcessResources();
             return new SyncProgressSnapshot
             {
                 Workers = CurrentProgress.Workers.ToArray(),
+                WorkerLastActivities = CurrentProgress.WorkerLastActivities.ToArray(),
                 WorkerLimit = CurrentProgress.WorkerLimit > 0 ? CurrentProgress.WorkerLimit : Plugin.Instance?.Configuration.EffectiveWorkerCount() ?? 2,
                 WriterActivity = CurrentProgress.WriterActivity,
+                WriterItemTitle = CurrentProgress.WriterItemTitle,
+                WriterLastActivity = CurrentProgress.WriterLastActivity,
                 WriterEvents = new List<string>(CurrentProgress.WriterEvents),
                 ServerLogicalCpus = Environment.ProcessorCount,
                 ProcessCpuPercent = processCpuPercent,
@@ -258,13 +286,20 @@ public static partial class SyncService
                 RecentSkipped = new List<string>(CurrentProgress.RecentSkipped),
                 QueuedFiles = CurrentProgress.QueuedFiles,
                 Quality = CurrentProgress.Quality,
-                IsRunning = CurrentProgress.IsRunning,
-                HasCompleted = CurrentProgress.HasCompleted,
+                IsRunning = CurrentProgress.IsRunning || stopping,
+                IsStopped = CurrentProgress.IsStopped,
+                PauseRequested = pauseRequested,
+                StopRequested = stopping,
+                IsPaused = isPaused,
+                CanPause = canPause,
+                CanResume = canResume,
+                CanStop = canStop,
+                HasCompleted = !stopping && CurrentProgress.HasCompleted,
                 Success = CurrentProgress.Success,
-                PartialSyncScheduled = nextUtc.HasValue || CurrentProgress.PartialSyncScheduled,
+                PartialSyncScheduled = pending != null,
                 NextPartialSyncUtc = nextText,
                 CurrentSourceName = CurrentProgress.CurrentSourceName,
-                Phase = CurrentProgress.Phase,
+                Phase = overrideState.Item1,
                 CurrentSourceIndex = CurrentProgress.CurrentSourceIndex,
                 TotalSources = CurrentProgress.TotalSources,
                 CatalogFound = CurrentProgress.CatalogFound,
@@ -286,7 +321,7 @@ public static partial class SyncService
                 TotalAdded = CurrentProgress.TotalAdded,
                 TotalRemoved = CurrentProgress.TotalRemoved,
                 TotalInvalid = CurrentProgress.TotalInvalid,
-                Message = CurrentProgress.Message,
+                Message = overrideState.Item2,
                 StartedUtc = CurrentProgress.StartedUtc,
                 FinishedUtc = CurrentProgress.FinishedUtc,
                 RecentErrors = new List<string>(CurrentProgress.RecentErrors),
@@ -319,14 +354,36 @@ public static partial class SyncService
         }
     }
 
+    private static string BriefActivity(string value) =>
+        value.Length <= 220 ? value : value[..217] + "...";
+
+    private static void ReportTitleWorker(int slot, string activity)
+    {
+        lock (ProgressLock)
+        {
+            if (slot < 0 || slot >= CurrentProgress.Workers.Length) return;
+            if (CurrentProgress.WorkerLastActivities.Length != CurrentProgress.Workers.Length)
+                CurrentProgress.WorkerLastActivities = new string[CurrentProgress.Workers.Length];
+            CurrentProgress.Workers[slot] = BriefActivity(activity);
+            if (!string.IsNullOrWhiteSpace(activity))
+                CurrentProgress.WorkerLastActivities[slot] = BriefActivity(activity);
+        }
+    }
+
     private static void ReportWriter(string activity)
     {
         lock (ProgressLock)
         {
-            if (CurrentProgress.WriterActivity == activity) return;
-            CurrentProgress.WriterActivity = activity;
-            if (string.IsNullOrWhiteSpace(activity)) return;
-            CurrentProgress.WriterEvents.Add($"{DateTime.UtcNow:HH:mm:ss} · {activity}");
+            var isTitleStep = activity.StartsWith("Skriver ", StringComparison.Ordinal)
+                || activity.StartsWith("Henter ", StringComparison.Ordinal)
+                || (activity.StartsWith("Gemmer ", StringComparison.Ordinal) && activity != "Gemmer eksportregister");
+            var described = isTitleStep && !string.IsNullOrWhiteSpace(CurrentProgress.WriterItemTitle)
+                ? BriefActivity(activity + " · " + CurrentProgress.WriterItemTitle) : activity;
+            if (CurrentProgress.WriterActivity == described) return;
+            CurrentProgress.WriterActivity = described;
+            if (string.IsNullOrWhiteSpace(described)) return;
+            if (activity != "Venter på titler") CurrentProgress.WriterLastActivity = described;
+            CurrentProgress.WriterEvents.Add($"{DateTime.UtcNow:HH:mm:ss} · {described}");
             if (CurrentProgress.WriterEvents.Count > 8) CurrentProgress.WriterEvents.RemoveAt(0);
         }
     }
@@ -341,51 +398,182 @@ public static partial class SyncService
         }
     }
 
-    private static void ClearScheduledPartialTimer()
+    private static void ClearScheduledPartialTimerLocked()
     {
-        lock (TimerLock)
+        PartialRetryTimer?.Dispose();
+        PartialRetryTimer = null;
+        scheduledRetry = null;
+    }
+
+    // The global sync gate must be held: source configuration may be
+    // changing until the active run has completely settled.
+    private static void ClearStoppedRetryHints(ILogger? logger = null)
+    {
+        var plugin = Plugin.Instance;
+        if (plugin == null) return;
+        var changed = false;
+        foreach (var source in plugin.Configuration.Sources)
         {
-            PartialRetryTimer?.Dispose();
-            PartialRetryTimer = null;
-            ScheduledPartialUtc = null;
-            ScheduledSourceId = null;
+            if (string.IsNullOrEmpty(source.NextPartialSyncUtc)) continue;
+            source.NextPartialSyncUtc = "";
+            changed = true;
+        }
+        if (!changed) return;
+        try { plugin.SaveConfiguration(); }
+        catch (Exception ex) { logger?.LogWarning(ex, "Kunne ikke gemme ryddede genoptagelsestidspunkter."); }
+    }
+
+    private static void SetPendingRetryLocked(PendingRetry pending)
+    {
+        ClearScheduledPartialTimerLocked();
+        scheduledRetry = pending;
+        if (pending.Paused) return;
+        var delay = pending.DueUtc - DateTime.UtcNow;
+        if (delay < TimeSpan.FromSeconds(1)) delay = TimeSpan.FromSeconds(1);
+        PartialRetryTimer = new Timer(async _ =>
+        {
+            SyncRunControl? control;
+            lock (RunLock)
+            {
+                // Both the identity check and the reservation happen under
+                // RunLock. A queued timer cannot resurrect a stopped retry.
+                if (!ReferenceEquals(scheduledRetry, pending)) return;
+                control = ReserveLocked();
+                if (control == null)
+                {
+                    SetPendingRetryLocked(pending with { DueUtc = DateTime.UtcNow.AddMinutes(1) });
+                    return;
+                }
+            }
+            try
+            {
+                await RunSyncInternalAsync(pending.SourceId, LastLibraryManager, pending.Logger, CancellationToken.None, control).ConfigureAwait(false);
+            }
+            catch (Exception ex) { pending.Logger?.LogError(ex, "Automatisk fortsættelse fejlede"); }
+        }, null, delay, Timeout.InfiniteTimeSpan);
+    }
+
+    private static bool SchedulePartialSync(string? sourceId, TimeSpan delay, ILogger? logger, SyncRunControl owner)
+    {
+        lock (RunLock)
+        {
+            if (!ReferenceEquals(activeRun, owner) || owner.Status.StopRequested) return false;
+            var due = DateTime.UtcNow.Add(delay < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : delay);
+            SetPendingRetryLocked(new PendingRetry(sourceId, due, logger, owner.Status.PauseRequested));
+            return true;
         }
     }
 
-    private static void SchedulePartialSync(string? sourceId, TimeSpan delay, ILogger? logger)
+    private static SyncRunControl? ReserveLocked(bool supportsPause = true, bool clearRetry = true)
     {
-        var safeDelay = delay < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : delay;
-        var runAtUtc = DateTime.UtcNow.Add(safeDelay);
+        if (!SyncLock.Wait(0)) return null;
+        var control = new SyncRunControl(supportsPause);
+        activeRun = control;
+        if (clearRetry) ClearScheduledPartialTimerLocked();
+        ResetProgress();
+        return control;
+    }
 
-        lock (TimerLock)
+    private static async Task ReleaseRunAsync(SyncRunControl control)
+    {
+        try { await control.DisposeAsync().ConfigureAwait(false); }
+        finally
         {
-            PartialRetryTimer?.Dispose();
-            ScheduledPartialUtc = runAtUtc;
-            ScheduledSourceId = sourceId;
-            PartialRetryTimer = new Timer(
-                async _ =>
+            lock (RunLock)
+            {
+                if (ReferenceEquals(activeRun, control))
                 {
-                    lock (TimerLock)
+                    if (control.Status.StopRequested)
                     {
-                        if (ScheduledPartialUtc != runAtUtc) return;
-                        ClearScheduledPartialTimer();
+                        ClearScheduledPartialTimerLocked();
+                        ClearStoppedRetryHints();
+                        UpdateProgress(p =>
+                        {
+                            p.IsRunning = false; p.IsStopped = true; p.HasCompleted = true; p.Success = false;
+                            p.Phase = "Stoppet"; p.Message = "Synkroniseringen er stoppet. Færdige filer er bevaret.";
+                            p.PartialSyncScheduled = false; p.NextPartialSyncUtc = "";
+                            p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+                        });
                     }
-
-                    try
-                    {
-                        var result = await RunSyncAsync(sourceId, LastLibraryManager, logger, CancellationToken.None).ConfigureAwait(false);
-                        if (!result.Success && result.Message == "En synkronisering kører allerede.")
-                            SchedulePartialSync(sourceId, TimeSpan.FromMinutes(1), logger);
-                    }
-                    catch (Exception ex)
-                    {
-                        logger?.LogError(ex, "Automatisk fortsættelse fejlede");
-                    }
-                },
-                null,
-                safeDelay,
-                Timeout.InfiniteTimeSpan);
+                    activeRun = null;
+                }
+                SyncLock.Release();
+            }
         }
+    }
+
+    public static SyncResultDto ControlSync(string action)
+    {
+        lock (RunLock)
+        {
+            if (action is not ("pause" or "resume" or "stop"))
+                return new() { Message = "Ukendt synkroniseringshandling." };
+            if (activeRun is { } control)
+            {
+                lock (ProgressLock)
+                    if (!CurrentProgress.IsRunning && scheduledRetry == null)
+                        return new() { Message = "Den aktive opgave er allerede afsluttet." };
+                var accepted = action switch { "pause" => control.Pause(), "resume" => control.Resume(), _ => control.Stop() };
+                if (!accepted) return new() { Message = "Handlingen er ikke tilgængelig for den aktive opgave." };
+                if (action == "stop")
+                {
+                    ClearScheduledPartialTimerLocked();
+                    DeferAutomaticIntervalLocked();
+                }
+                else if (scheduledRetry is { } pendingDuringRun)
+                {
+                    SetPendingRetryLocked(pendingDuringRun with { Paused = action == "pause" });
+                }
+                return new() { Success = true, Message = action switch
+                {
+                    "pause" => "Pause anmodet. Igangværende arbejde bliver gjort færdigt.",
+                    "resume" => "Synkroniseringen fortsætter.",
+                    _ => "Stop anmodet. Igangværende arbejde afsluttes.",
+                } };
+            }
+
+            if (scheduledRetry is not { } pending) return new() { Message = "Der er ingen synkronisering eller ventende fortsættelse." };
+            if (action == "pause" && !pending.Paused)
+            {
+                SetPendingRetryLocked(pending with { Paused = true });
+                return new() { Success = true, Message = "Automatisk fortsættelse er sat på pause." };
+            }
+            if (action == "resume" && pending.Paused)
+            {
+                SetPendingRetryLocked(pending with { Paused = false });
+                UpdateProgress(p =>
+                {
+                    p.Phase = "Venter på næste batch";
+                    p.Message = "Automatisk fortsættelse er genoptaget; den oprindelige ventetid respekteres.";
+                });
+                return new() { Success = true, Message = "Automatisk fortsættelse er genoptaget." };
+            }
+            if (action == "stop")
+            {
+                ClearScheduledPartialTimerLocked();
+                DeferAutomaticIntervalLocked();
+                if (SyncLock.Wait(0))
+                {
+                    try { ClearStoppedRetryHints(pending.Logger); }
+                    finally { SyncLock.Release(); }
+                }
+                UpdateProgress(p =>
+                {
+                    p.IsRunning = false; p.IsStopped = true; p.HasCompleted = true; p.Success = false;
+                    p.Phase = "Stoppet"; p.Message = "Automatisk fortsættelse er stoppet. Færdige filer er bevaret.";
+                    p.PartialSyncScheduled = false; p.NextPartialSyncUtc = "";
+                    p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+                });
+                return new() { Success = true, Message = "Automatisk fortsættelse er stoppet." };
+            }
+            return new() { Message = "Handlingen er ikke tilgængelig for den ventende fortsættelse." };
+        }
+    }
+
+    private static void DeferAutomaticIntervalLocked()
+    {
+        var hours = Math.Clamp(Plugin.Instance?.Configuration.CatalogIntervalHours ?? 1, 1, 8760);
+        retryAfterUtc = DateTime.UtcNow.AddHours(hours);
     }
 
     public static SyncResultDto StartSyncInBackground(
@@ -393,22 +581,19 @@ public static partial class SyncService
         ILibraryManager? libraryManager,
         ILogger? logger)
     {
-        // Reserve the same gate used by scheduled tasks before acknowledging a manual start.
-        if (!SyncLock.Wait(0))
-            return new SyncResultDto { Success = false, Started = false, Message = "En synkronisering kører allerede." };
+        SyncRunControl? control;
+        lock (RunLock)
+        {
+            if (scheduledRetry?.Paused == true) return new() { Message = "Genoptag eller stop den pausede synkronisering først." };
+            control = ReserveLocked();
+        }
+        if (control == null)
+            return new SyncResultDto { Success = false, Message = "En synkronisering kører allerede." };
 
-        ResetProgress();
-        ClearScheduledPartialTimer();
         _ = Task.Run(async () =>
         {
-            try
-            {
-                await RunSyncInternalAsync(onlySourceId, libraryManager, logger, CancellationToken.None, lockAlreadyHeld: true).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                logger?.LogError(ex, "Uventet fejl i baggrundssynkronisering for TinyOnlineSourceJelly");
-            }
+            try { await RunSyncInternalAsync(onlySourceId, libraryManager, logger, CancellationToken.None, control).ConfigureAwait(false); }
+            catch (Exception ex) { logger?.LogError(ex, "Uventet fejl i baggrundssynkronisering for TinyOnlineSourceJelly"); }
         });
 
         return new SyncResultDto { Success = true, Started = true, Message = "Synkronisering startet..." };
@@ -432,24 +617,34 @@ public static partial class SyncService
         string? onlySourceId,
         ILibraryManager? libraryManager,
         ILogger? logger,
-        CancellationToken cancellationToken) =>
-        RunSyncInternalAsync(onlySourceId, libraryManager, logger, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (RunLock)
+        {
+            if (scheduledRetry?.Paused == true)
+                return Task.FromResult(new SyncResultDto { Message = "Genoptag eller stop den pausede synkronisering først." });
+            var control = ReserveLocked();
+            return control == null
+                ? Task.FromResult(new SyncResultDto { Success = false, Message = "En synkronisering kører allerede." })
+                : RunSyncInternalAsync(onlySourceId, libraryManager, logger, cancellationToken, control);
+        }
+    }
 
     private static async Task<SyncResultDto> RunSyncInternalAsync(
         string? onlySourceId,
         ILibraryManager? libraryManager,
         ILogger? logger,
-        CancellationToken cancellationToken,
-        bool lockAlreadyHeld = false)
+        CancellationToken externalCancellationToken,
+        SyncRunControl control)
     {
-        if (!lockAlreadyHeld)
-        {
-            if (!await SyncLock.WaitAsync(0, cancellationToken).ConfigureAwait(false))
-                return new SyncResultDto { Success = false, Message = "En synkronisering kører allerede." };
-            ResetProgress();
-        }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(externalCancellationToken, control.Token);
+        var cancellationToken = linked.Token;
         try
         {
+        // Do not execute user-controlled I/O while the caller holds RunLock.
+        await Task.Yield();
+        cancellationToken.ThrowIfCancellationRequested();
         if (libraryManager != null) LastLibraryManager = libraryManager;
         var plugin = Plugin.Instance;
         if (plugin == null)
@@ -630,10 +825,11 @@ public static partial class SyncService
                             {
                                 p.QueuedFiles = Math.Max(0, p.QueuedFiles - (done - p.ExportedItems));
                                 p.ExportedItems = done;
+                                p.WriterItemTitle = title;
                                 if (p.IsExporting) p.CurrentItemTitle = title;
                                 p.TotalAdded = result.TotalAdded + added;
                             }), incoming: files.Reader,
-                            onWriter: ReportWriter);
+                            onWriter: ReportWriter, control: control);
                         try
                         {
                             scraped = await progressAdapter.ScrapeItemsAsync(
@@ -677,10 +873,7 @@ public static partial class SyncService
                                 files.Writer.TryWrite(item);
                                 if (item.Height > 0)
                                     UpdateProgress(p => p.Quality = $"{item.Title} · {item.Height}p · {item.Kbps} kbps");
-                            }, onWorker: (slot, activity) => UpdateProgress(p =>
-                            {
-                                if (slot < p.Workers.Length) p.Workers[slot] = activity;
-                            })).ConfigureAwait(false);
+                            }, onWorker: ReportTitleWorker, control: control).ConfigureAwait(false);
                             UpdateProgress(p =>
                             {
                                 p.IsExporting = true;
@@ -759,12 +952,13 @@ public static partial class SyncService
                         (done, total, title, added, removed) => UpdateProgress(p =>
                         {
                             p.ExportedItems = streamed?.ValidCount ?? done;
+                            p.WriterItemTitle = title;
                             p.ExportTotal = scraped.ValidItems.Count;
                             p.CurrentItemTitle = title;
                             p.TotalAdded = result.TotalAdded + added + (streamed?.AddedCount ?? 0);
                             p.TotalRemoved = result.TotalRemoved + removed;
                         }), confirmedUnavailableKeys: scraped.IsPartial ? null : scraped.ConfirmedUnavailableKeys,
-                        onWriter: ReportWriter).ConfigureAwait(false);
+                        onWriter: ReportWriter, control: control).ConfigureAwait(false);
                     UpdateProgress(p => p.WriterActivity = "");
 
                     exported.AddedCount += streamed?.AddedCount ?? 0;
@@ -862,12 +1056,13 @@ public static partial class SyncService
                         p.TotalRemoved = result.TotalRemoved;
                         p.TotalInvalid = totalInvalidOverall;
                     });
+                    plugin.SaveConfiguration(); // completed exporter state and cursor are durable before optional coverage
                     if (!scraped.IsPartial)
                     {
                         UpdateProgress(p => { p.Phase = "Udfylder manglende metadata i Jellyfin"; p.Message = source.Name; });
-                        source.MetadataStatus = await LibraryExporter.CoverageAsync(source,config.UpdateNfo ? libraryManager : null,cancellationToken).ConfigureAwait(false);
+                        source.MetadataStatus = await LibraryExporter.CoverageAsync(source,config.UpdateNfo ? libraryManager : null,cancellationToken,control).ConfigureAwait(false);
+                        plugin.SaveConfiguration();
                     }
-                    plugin.SaveConfiguration();
                     if (runNextBatch)
                     {
                         // ValidCount is cumulative for this source. Count it only once.
@@ -904,6 +1099,7 @@ public static partial class SyncService
 
                 try
                 {
+                    using var unit = await control.EnterAsync(cancellationToken).ConfigureAwait(false);
                     await libraryManager.ValidateMediaLibrary(new Progress<double>(value => UpdateProgress(p => { if (p.IsRunning && p.LibraryScanPercent.HasValue) p.LibraryScanPercent = Math.Clamp(value, 0, 100); })), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -914,11 +1110,13 @@ public static partial class SyncService
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             var hasPartial = partialDelay.HasValue && config.AutoResumePartialSync;
             if (hasPartial)
             {
                 var nextId = string.IsNullOrEmpty(onlySourceId) || onlySourceId == "__pending__" || partialSourceIds.Count > 1 ? "__pending__" : partialSourceIds[0];
-                SchedulePartialSync(nextId, partialDelay!.Value, logger);
+                hasPartial = SchedulePartialSync(nextId, partialDelay!.Value, logger, control);
+                cancellationToken.ThrowIfCancellationRequested();
                 var scheduled = GetProgress().NextPartialSyncUtc;
                 foreach (var target in targets.Where(t => partialSourceIds.Contains(t.Id)))
                     target.NextPartialSyncUtc = scheduled;
@@ -934,7 +1132,8 @@ public static partial class SyncService
                 (string.IsNullOrEmpty(onlySourceId) || targets.Count == config.Sources.Count(x => x.Enabled && x.IsSupported()) || onlySourceId == "__pending__"))
             {
                 config.LastFullUtc = DateTimeOffset.UtcNow.ToString("O");
-                retryAfterUtc = DateTime.MinValue;
+                lock (RunLock)
+                    if (!control.Status.StopRequested) retryAfterUtc = DateTime.MinValue;
                 plugin.SaveConfiguration();
             }
             var nextRunUtcText = hasPartial
@@ -988,6 +1187,10 @@ public static partial class SyncService
 
             return result;
         }
+        catch (OperationCanceledException) when (control.Status.StopRequested)
+        {
+            return new SyncResultDto { Success = false, Message = "Synkroniseringen er stoppet. Færdige filer er bevaret." };
+        }
         catch (OperationCanceledException)
         {
             UpdateProgress(p => { p.IsRunning = false; p.HasCompleted = true; p.Success = false; p.Phase = "Afbrudt"; p.Message = "Synkronisering afbrudt."; p.IsExporting = false; p.FinishedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'"); });
@@ -1001,7 +1204,7 @@ public static partial class SyncService
         finally
         {
             UpdateProgress(p => { p.Workers = Array.Empty<string>(); p.WriterActivity = ""; p.QueuedFiles = 0; });
-            SyncLock.Release();
+            await ReleaseRunAsync(control).ConfigureAwait(false);
         }
     }
 

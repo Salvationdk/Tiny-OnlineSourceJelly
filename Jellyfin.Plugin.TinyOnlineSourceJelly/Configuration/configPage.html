@@ -80,10 +80,24 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
 @media(max-width:900px){#TinyOnlineSourceJellyConfigPage .tiny .stats{grid-template-columns:repeat(3,1fr)} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary{grid-template-columns:1fr 1fr 1fr} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand{grid-column:span 2} #TinyOnlineSourceJellyConfigPage .tiny .source details{margin-left:0} #TinyOnlineSourceJellyConfigPage .tiny .waves{opacity:.45}}
 @media(max-width:590px){#TinyOnlineSourceJellyConfigPage .tiny .box,#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel{padding:15px} #TinyOnlineSourceJellyConfigPage .tiny nav{gap:17px} #TinyOnlineSourceJellyConfigPage .tiny nav button{font-size:13px} #TinyOnlineSourceJellyConfigPage .tiny nav svg{display:none} #TinyOnlineSourceJellyConfigPage .tiny h2{font-size:19px} #TinyOnlineSourceJellyConfigPage .tiny .stats{grid-template-columns:repeat(2,1fr);gap:7px} #TinyOnlineSourceJellyConfigPage .tiny .stats>div{padding:9px 12px} #TinyOnlineSourceJellyConfigPage .tiny .btns{flex-wrap:wrap} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary{gap:9px} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary button{font-size:12px;padding:7px} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .mark{display:none} #TinyOnlineSourceJellyConfigPage .tiny .brand .pill{display:none} #TinyOnlineSourceJellyConfigPage .tiny .tr h2{font-size:17px} #TinyOnlineSourceJellyConfigPage .tiny .tr button{padding:8px 10px} #TinyOnlineSourceJellyConfigPage .tiny nav{display:grid;grid-template-columns:1fr 1fr;gap:4px} #TinyOnlineSourceJellyConfigPage .tiny nav button{padding:9px 0} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand{min-width:0} #TinyOnlineSourceJellyConfigPage .tiny #tsjEditor>div{grid-template-columns:minmax(0,1fr)!important}}
 
-#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerPanel{margin:12px 0}
-#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin:12px 0}
-#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList div{background:#121927;border-radius:8px;padding:10px;color:var(--gray);font-size:13px;overflow-wrap:anywhere}
-#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList .activeJob{color:var(--mint)}
+
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerPanel{margin:18px 0}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerSummary{color:var(--text);font-size:15px;font-weight:650;margin-bottom:8px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px;margin:12px 0}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList .tsjWorkerCard{background:#121927;border:1px solid #303c50;border-left:3px solid #53617b;border-radius:9px;padding:10px;color:var(--gray);font-size:13px;overflow-wrap:anywhere;min-width:0}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList .tsjWorkerCard.activeJob{border-left-color:#78d4b8}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList .tsjWorkerCard.writerJob{background:#201c31;border-color:#514873}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList .tsjWorkerCard.writerJob.activeJob{border-left-color:#b9a2ff}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjWorkerName{display:block;color:#aab8cf;font-size:12px;margin-bottom:5px}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjWorkerOperation{display:block;color:#eef6ff;font-size:13px;font-weight:600}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjWorkerCard.activeJob .tsjWorkerOperation{color:var(--mint)}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjWorkerCard.writerJob.activeJob .tsjWorkerOperation{color:#d8cbff}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjWorkerTitle{display:block;margin-top:3px;color:#bac9e0}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjWorkerLast{display:block;margin-top:5px;font-size:12px;color:#a4afc4}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjSyncControls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjStopBtn{color:#ffc1cb;border-color:#854557;background:#482733}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjSyncControlStatus{color:#f5d6a1;font-size:13px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjSyncControlStatus[data-error]{color:#ffabb7}
 #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand > div:last-child{flex:1}
 #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand b,#TinyOnlineSourceJellyConfigPage .tiny .box,#TinyOnlineSourceJellyConfigPage .tiny #tsjStatus{overflow-wrap:anywhere}
 #TinyOnlineSourceJellyConfigPage .tiny .inputContainer{min-width:0}
@@ -99,10 +113,15 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
 @media(max-width:590px){#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand .mark{display:none} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary{grid-template-columns:repeat(3,minmax(0,1fr))} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .pill{justify-self:end} #TinyOnlineSourceJellyConfigPage .tiny .brand h2{font-size:clamp(15px,4vw,19px)} #TinyOnlineSourceJellyConfigPage .tiny .brand .mark{width:34px;height:34px} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand{min-width:0} #TinyOnlineSourceJellyConfigPage .tiny .box button{white-space:normal}}
 
 #TinyOnlineSourceJellyConfigPage .tiny .waves{transform:translateZ(0);transform-origin:75% 45%}
-#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel[data-work] .waves{animation:tsjWorkWave var(--tsj-wave-duration,4s) ease-in-out infinite alternate}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel[data-work] .waves{animation:tsjWorkWave var(--tsj-wave-duration,3.8s) ease-in-out infinite alternate;will-change:transform,opacity}
 #TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel[data-work="writer"] .waves{filter:hue-rotate(25deg)}
-@keyframes tsjWorkWave{from{transform:translate3d(-1.5%,0,0) scaleY(.93);opacity:.28}to{transform:translate3d(3%,-3%,0) scaleY(1.09);opacity:.8}}
-@media(prefers-reduced-motion:reduce){#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel[data-work] .waves{animation:none}}
+@keyframes tsjWorkWave{0%{transform:translate3d(-5%,8%,0) scale(1.08,.82);opacity:.5} 52%{transform:translate3d(1%,-11%,0) scale(1.08,1.22);opacity:1} 100%{transform:translate3d(7%,4%,0) scale(1.08,.95);opacity:.74}}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjMotionPreference{display:none;margin:8px 0;color:var(--gray);font-size:12px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjMotionToggle{font-size:12px;min-height:28px;padding:4px 8px;margin-left:6px}
+@media(prefers-reduced-motion:reduce){
+    #TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel:not([data-motion="on"])[data-work] .waves{animation:none}
+    #TinyOnlineSourceJellyConfigPage .tiny #tsjMotionPreference{display:block}
+}
 #TinyOnlineSourceJellyConfigPage .tiny .tsjDashboardGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:10px;margin:14px 0}
 #TinyOnlineSourceJellyConfigPage .tiny .tsjChart{display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-width:0;padding:13px;border:1px solid #33415a;border-radius:12px;background:#101827da}
 #TinyOnlineSourceJellyConfigPage .tiny .tsjChart strong{color:#eaf1ff;font-size:14px}
@@ -114,9 +133,6 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
 #TinyOnlineSourceJellyConfigPage .tiny #tsjOutcomeLegend span{white-space:nowrap}
 #TinyOnlineSourceJellyConfigPage .tiny #tsjOutcomeLegend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px}
 #TinyOnlineSourceJellyConfigPage .tiny .tsjNotice{border-left:3px solid #e8ad61;background:#3a2f28;padding:8px 11px;border-radius:5px;color:#ffe1b9;margin:10px 0;font-size:13px;overflow-wrap:anywhere}
-#TinyOnlineSourceJellyConfigPage .tiny #tsjWriterStatus{border-radius:8px;padding:10px;background:#252139;color:#ccc2ff;font-size:13px;overflow-wrap:anywhere}
-#TinyOnlineSourceJellyConfigPage .tiny #tsjWriterStatus[hidden]{display:none}
-#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList .activeJob{border-left:2px solid #78d4b8}
 #TinyOnlineSourceJellyConfigPage .tiny #tsjProgressInvalid{color:#ff9797}
 #TinyOnlineSourceJellyConfigPage .tiny #tsjProgressDrm{color:#c3b4ff}
 #TinyOnlineSourceJellyConfigPage .tiny #tsjProgressUnavailable{color:#efc187}
@@ -131,6 +147,15 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
                         <h3 style="margin:0;">Synkroniseringsstatus</h3>
                         <strong id="tsjProgressState" style="color:#00a4dc;" role="status">Klar</strong>
+                    </div>
+                    <div id="tsjSyncControls" hidden aria-label="Styr synkronisering">
+                        <button id="tsjPauseBtn" type="button" disabled><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h4v14H7zM14 5h4v14h-4z"/></svg> Pause</button>
+                        <button id="tsjResumeBtn" type="button" disabled hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg> Fortsæt</button>
+                        <button id="tsjStopBtn" type="button" disabled><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg> Stop</button>
+                        <span id="tsjSyncControlStatus" role="status"></span>
+                    </div>
+                    <div id="tsjMotionPreference">Bevægelse er som standard reduceret af browserindstillingen.
+                        <button id="tsjMotionToggle" type="button" aria-pressed="false">Animér bølger på denne side</button>
                     </div>
                     <div id="tsjProgressSource" style="margin-top:8px; opacity:0.85;"></div>
                     <div id="tsjProgressPhase" style="margin-top:6px; font-weight:600;"></div>
@@ -168,14 +193,14 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     </div>
                     <div class="tsjNotice" id="tsjCatalogWarning" hidden></div>
                     <div id="tsjQuality"></div>
-                    <details id="tsjWorkerPanel" open hidden>
-                        <summary id="tsjWorkerSummary">Workers</summary>
-                        <div id="tsjWorkerList"></div><div id="tsjWriterStatus" hidden></div>
+                    <section id="tsjWorkerPanel" hidden aria-labelledby="tsjWorkerSummary">
+                        <h3 id="tsjWorkerSummary">Workers</h3>
+                        <div id="tsjWorkerList"></div>
                         <details id="tsjWriterHistory" hidden>
                             <summary id="tsjWriterHistorySummary">Seneste eksporttrin</summary>
                             <ul id="tsjWriterHistoryList" style="overflow-wrap:anywhere; margin:8px 0;"></ul>
                         </details>
-                    </details><div id="tsjProgressBatch" style="margin-top:8px;"></div>
+                    </section><div id="tsjProgressBatch" style="margin-top:8px;"></div>
                     <div id="tsjProgressNext" style="margin-top:4px; color:#ffb74d;"></div>
                     <div id="tsjProgressMessage" style="margin-top:8px; overflow-wrap:anywhere;"></div>
                     <div id="tsjProgressConnection" style="margin-top:4px; opacity:0.75;"></div>
@@ -306,10 +331,13 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                                 <option value="1">1 · Stille</option><option value="2">2 · Balanceret</option>
                                 <option value="3">3</option><option value="4">4 · Hurtig</option>
                                 <option value="5">5</option><option value="6">6</option>
-                                <option value="7">7</option><option value="8">8 · Maksimal</option>
+                                <option value="7">7</option><option value="8">8 · Accelereret</option>
+                                <option value="9">9</option><option value="10">10</option><option value="11">11</option>
+                                <option value="12">12</option><option value="13">13</option><option value="14">14</option>
+                                <option value="15">15</option><option value="16">16 · Maksimal</option>
                             </select>
                         </div>
-                        <div class="fieldDescription">Arbejdet kører på Jellyfin-serveren. Start på 1–2 ved svag forbindelse, langsom disk eller HTTP 429. Højere antal kan give flere begrænsninger hos DR og er ikke nødvendigvis hurtigere. Auto måler ikke internethastigheden.</div>
+                        <div class="fieldDescription">Arbejdet kører på Jellyfin-serveren. Start på 1–2 ved svag forbindelse, langsom disk eller HTTP 429. Prøv at hæve antallet gradvist. Selv ved lav CPU kan DR, internet eller disk sætte grænsen, og for mange samtidige kald kan give HTTP 429. Auto måler ikke internethastigheden.</div>
                     </div>
                     <div class="inputContainer">
                         <label class="inputLabel" for="tsjPartialDelayMin">Ventetid ved midlertidig fejl uden angivet ventetid (minutter)</label>
@@ -412,6 +440,15 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                 let pollTimer = null;
                 let lastCompletedKey = "";
                 let waveStopTimer = null;
+                let workerKey = "";
+                let workerLast = [];
+                let writerLast = "";
+                let controlSnapshot = null;
+                let controlSending = false;
+                let controlAwaiting = "";
+                let controlTimer = null;
+                let controlNotice = "";
+                let controlError = false;
                 let rateKey = "";
                 let rateSample = null;
                 let rateHistory = [];
@@ -506,12 +543,132 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                 }
 
                 function renderWave(running, waiting, active, writing, queue, scan) {
-                    stopWave();
-                    if (!running || waiting || (!active && !writing && scan === null)) return;
                     const panel = el("tsjProgressPanel");
-                    panel.style.setProperty("--tsj-wave-duration", Math.max(1.7, 5 - active * .45 - (writing ? .45 : 0) - Math.min(7, queue) * .1).toFixed(2) + "s");
-                    panel.dataset.work = writing ? "writer" : "readers";
+                    if (!running || waiting || (!active && !writing && scan === null)) {
+                        stopWave();
+                        return;
+                    }
+                    clearTimeout(waveStopTimer);
+                    const work = writing ? "writer" : "readers";
+                    if (panel.dataset.work !== work) panel.dataset.work = work;
+                    const rate = Math.min(3.35, .9 + active * .14 + (writing ? .26 : 0) + Math.min(8, queue) * .035);
+                    const animation = panel.querySelector(".waves").getAnimations?.().find(a => a.animationName === "tsjWorkWave");
+                    if (animation && typeof animation.updatePlaybackRate === "function") {
+                        if (Math.abs(animation.playbackRate - rate) > .02) animation.updatePlaybackRate(rate);
+                    } else panel.style.setProperty("--tsj-wave-duration", (3.8 / rate).toFixed(2) + "s");
                     waveStopTimer = setTimeout(stopWave, 5500);
+                }
+
+                const controlButtons = {pause:"tsjPauseBtn", resume:"tsjResumeBtn", stop:"tsjStopBtn"};
+                function renderSyncControls() {
+                    const state = controlSnapshot;
+                    const visible = !!(state && (state.IsRunning || state.IsPaused || state.PauseRequested ||
+                        state.StopRequested || state.PartialSyncScheduled || state.CanPause || state.CanResume || state.CanStop))
+                        || !!controlAwaiting || controlSending || !!controlNotice;
+                    el("tsjSyncControls").hidden = !visible;
+                    const blocked = controlSending || !!controlAwaiting || !state;
+                    el("tsjPauseBtn").hidden = !state || state.IsPaused || (state.PauseRequested && state.CanResume);
+                    el("tsjResumeBtn").hidden = !state || !(state.IsPaused || state.PauseRequested || state.CanResume);
+                    el("tsjPauseBtn").disabled = blocked || !state?.CanPause;
+                    el("tsjResumeBtn").disabled = blocked || !state?.CanResume;
+                    el("tsjStopBtn").disabled = blocked || !state?.CanStop;
+                    const notice = el("tsjSyncControlStatus");
+                    notice.textContent = controlNotice;
+                    notice.toggleAttribute("data-error", controlError);
+                }
+
+                function checkControlAcknowledgement() {
+                    const state = controlSnapshot;
+                    if (!state || !controlAwaiting) return;
+                    const stopped = !!state.IsStopped || (!state.IsRunning && state.Phase === "Stoppet");
+                    const done = controlAwaiting === "pause" ? state.IsPaused || state.PauseRequested :
+                        controlAwaiting === "resume" ? (state.IsRunning || state.PartialSyncScheduled) && !state.IsPaused && !state.PauseRequested :
+                        state.StopRequested || stopped;
+                    if (done || (state.HasCompleted && !state.IsRunning && !state.PartialSyncScheduled)) {
+                        clearTimeout(controlTimer);
+                        controlAwaiting = "";
+                        controlNotice = "";
+                        controlError = false;
+                    }
+                }
+
+                async function requestSyncControl(action) {
+                    const button = controlButtons[action];
+                    if (!button || el(button).disabled || el(button).hidden || controlSending || controlAwaiting) return;
+                    controlSending = true;
+                    controlError = false;
+                    controlNotice = {pause:"Sender pauseanmodning…",resume:"Sender anmodning om at fortsætte…",stop:"Sender stopanmodning…"}[action];
+                    renderSyncControls();
+                    try {
+                        const reply = await ApiClient.ajax({type:"POST",url:ApiClient.getUrl("TinyOnlineSource/Control/" + action),dataType:"json"});
+                        if (!prop(reply,"Success",false)) {
+                            controlError = true;
+                            controlNotice = prop(reply,"Message","Serveren afviste anmodningen.");
+                        } else {
+                            controlAwaiting = action;
+                            controlNotice = "Anmodning modtaget. Afventer serverens status…";
+                            checkControlAcknowledgement();
+                            if (controlAwaiting) {
+                                clearTimeout(controlTimer);
+                                controlTimer = setTimeout(() => {
+                                    controlAwaiting = "";
+                                    controlSnapshot = null;
+                                    controlNotice = "Status er ikke bekræftet endnu. Afventer nyt svar fra serveren.";
+                                    controlError = true;
+                                    renderSyncControls();
+                                }, 10000);
+                            }
+                        }
+                    } catch (_) {
+                        controlError = true;
+                        controlSnapshot = null;
+                        controlNotice = "Serveren svarede ikke på anmodningen. Afventer nyt statussvar.";
+                    } finally {
+                        controlSending = false;
+                        renderSyncControls();
+                    }
+                }
+
+                function renderWorkers(key, workers, latest, writer, lastWriter, limit, queue, running, paused) {
+                    if (key !== workerKey) { workerKey = key; workerLast = []; writerLast = ""; }
+                    const count = workers.filter(Boolean).length;
+                    const terminal = !running || paused;
+                    const slots = Math.min(16, Math.max(workers.length, latest.length, running ? (limit || workerLast.length) : workerLast.length));
+                    for (let i=0;i<slots;i++) {
+                        if (latest[i]) workerLast[i] = latest[i];
+                        if (workers[i]) workerLast[i] = workers[i];
+                    }
+                    const writerBusy = !!writer && writer !== "Venter på titler" && !terminal;
+                    if (lastWriter && lastWriter !== "Venter på titler") writerLast = lastWriter;
+                    if (writerBusy) writerLast = writer;
+                    const show = !!slots || !!writer || !!writerLast;
+                    const panel = el("tsjWorkerPanel");
+                    panel.hidden = !show && el("tsjWriterHistory").hidden;
+                    const list = el("tsjWorkerList");
+                    list.hidden = !show;
+                    el("tsjWorkerSummary").textContent = terminal ? "Workers · seneste arbejde" :
+                        "Titelworkers " + count + "/" + (limit || slots) + " · Venter på eksport " + fmt(queue);
+                    if (!show) return;
+                    const entries = Array.from({length:slots},(_,i) =>
+                        ["Worker " + (i+1), terminal ? "" : (workers[i] || ""), workerLast[i], false]);
+                    entries.push(["Eksportworker", terminal ? "" : writer, writerLast, true]);
+                    const hash = JSON.stringify([entries, terminal, paused]);
+                    if (list.dataset.workers === hash) return;
+                    list.dataset.workers = hash;
+                    list.replaceChildren(...entries.map(([name, activity, last, isWriter]) => {
+                        const item = document.createElement("article");
+                        item.className = "tsjWorkerCard" + (isWriter ? " writerJob" : "") +
+                            ((isWriter ? writerBusy : !!activity) ? " activeJob" : "");
+                        if (isWriter) item.id = "tsjWriterStatus";
+                        const span = (cls,text) => {const e=document.createElement("span");e.className=cls;e.textContent=text;item.append(e);};
+                        span("tsjWorkerName",name);
+                        const split = activity.indexOf(" · ");
+                        span("tsjWorkerOperation", activity ? (split >= 0 ? activity.slice(0,split) : activity) :
+                            paused ? "På pause" : running ? (isWriter ? "Venter på titler" : "Ledig") : "Afsluttet");
+                        if (split >= 0) span("tsjWorkerTitle", activity.slice(split+3));
+                        if (last && last !== activity) span("tsjWorkerLast", "Senest: " + last);
+                        return item;
+                    }));
                 }
 
                 function renderSeriesRate(key, checked, running, waiting) {
@@ -583,52 +740,48 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     const get = (key, fallback = "") => prop(snapshot, key, fallback);
                     const running = !!get("IsRunning", false);
                     const rawWorkers = get("Workers", []);
-                    const workers = Array.isArray(rawWorkers) ? rawWorkers : [];
+                    const rawLast = get("WorkerLastActivities",[]);
+                    const workers = Array.isArray(rawWorkers) ? rawWorkers.map(v => String(v || "")) : [];
+                    const latest = Array.isArray(rawLast) ? rawLast.map(v => String(v || "")) : [];
                     const writer = String(get("WriterActivity", "") || "");
+                    const lastWriter = String(get("WriterLastActivity", "") || "");
                     const workerCount = workers.filter(Boolean).length;
                     const limit = number(get("WorkerLimit")) || workers.length;
                     const queue = number(get("QueuedFiles"));
                     const completed = !!get("HasCompleted", false);
                     const waiting = !!get("PartialSyncScheduled", false);
+                    const paused = !!get("IsPaused", false);
+                    const pauseRequested = !!get("PauseRequested", false);
+                    const stopRequested = !!get("StopRequested", false);
+                    const phase = String(get("Phase"));
+                    const stopped = !!get("IsStopped", false) || (!running && phase === "Stoppet");
+                    controlSnapshot = {IsRunning:running, HasCompleted:completed, IsPaused:paused, PauseRequested:pauseRequested,
+                        StopRequested:stopRequested, IsStopped:stopped, Phase:phase, PartialSyncScheduled:waiting,
+                        CanPause:!!get("CanPause",false), CanResume:!!get("CanResume",false), CanStop:!!get("CanStop",false)};
+                    checkControlAcknowledgement();
+                    renderSyncControls();
                     const ok = !!get("Success", true);
                     const warning = String(get("CatalogWarning") || "");
                     const hasWarnings = !!warning || !!get("HasWarnings",false);
                     const writerEvents = get("WriterEvents",[]);
-                    const showWriterHistory = Array.isArray(writerEvents) && writerEvents.length > 0;
                     renderRecent(el("tsjWriterHistory"), el("tsjWriterHistorySummary"), el("tsjWriterHistoryList"),
                         writerEvents, "Eksporttrin (UTC)", false);
                     const scan = get("LibraryScanPercent", null);
-                    renderWave(running, waiting, workerCount, !!writer && writer !== "Venter på titler", queue, scan);
-                    const showWorkers = running && (workers.length > 0 || writer || queue);
-                    el("tsjWorkerPanel").hidden = !showWorkers && !showWriterHistory;
-                    el("tsjWorkerList").hidden = !showWorkers;
-                    if (!showWorkers && showWriterHistory) el("tsjWorkerSummary").textContent = "Seneste eksportarbejde";
-                    el("tsjWriterStatus").hidden = !showWorkers || !writer;
-                    el("tsjWriterStatus").textContent = writer ? "Eksportworker · " + writer : "";
-                    if (showWorkers) {
-                        el("tsjWorkerSummary").textContent = "Titelworkers " + workerCount + "/" + limit +
-                            " · Venter på eksport " + fmt(queue);
-                        const list = el("tsjWorkerList");
-                        const key = JSON.stringify(workers);
-                        if (list.dataset.workers !== key) {
-                            list.dataset.workers = key;
-                            list.replaceChildren(...workers.map((activity, index) => {
-                                const row = document.createElement("div");
-                                row.className = activity ? "activeJob" : "";
-                                row.textContent = "Worker " + (index + 1) + " · " + (activity || "Ledig");
-                                return row;
-                            }));
-                        }
-                    }
+                    renderWave(running, waiting || paused || stopped, workerCount, !!writer && writer !== "Venter på titler", queue, scan);
+                    const source = get("CurrentSourceName");
+                    renderWorkers(get("StartedUtc") + "|" + get("CurrentSourceIndex") + "|" + source,
+                        workers, latest, writer, lastWriter, limit, queue, running, paused);
                     el("tsjCatalogWarning").hidden = !warning;
                     el("tsjCatalogWarning").textContent = warning ? "Katalogbemærkning: " + warning : "";
-                    el("tsjCharts").hidden = !running && !completed && !waiting;
-                    if (!running && !completed && !waiting && !syncStarting) { setSyncBusy(false); el("tsjProgressState").textContent = "Klar"; el("tsjProgressPhase").textContent = "Ingen aktiv synkronisering"; return; }
+                    el("tsjCharts").hidden = !running && !completed && !waiting && !paused && !stopped;
+                    if (!running && !completed && !waiting && !paused && !stopRequested && !stopped && !syncStarting) { setSyncBusy(false); el("tsjProgressState").textContent = "Klar"; el("tsjProgressPhase").textContent = "Ingen aktiv synkronisering"; return; }
                     el("tsjProgressPanel").style.display = "block";
-                    const state = running ? "Kører" : waiting ? "Venter på næste batch" : !ok ? "Afsluttet med fejl" : completed ? (hasWarnings ? "Færdig med bemærkning" : "Færdig") : "Starter";
+                    const state = stopped ? "Stoppet" : stopRequested ? "Stop anmodet" : paused ? "På pause" :
+                        pauseRequested ? "Pause anmodet" : running ? "Kører" : waiting ? "Venter på næste batch" :
+                        !ok ? "Afsluttet med fejl" : completed ? (hasWarnings ? "Færdig med bemærkning" : "Færdig") : "Starter";
                     el("tsjProgressState").textContent = state;
-                    el("tsjProgressState").style.color = running ? "#00a4dc" : waiting || (ok && hasWarnings) ? "#ffb74d" : ok ? "#81c784" : "#ff8a80";
-                    const source = get("CurrentSourceName");
+                    el("tsjProgressState").style.color = stopped || stopRequested || paused || pauseRequested || waiting || (ok && hasWarnings)
+                        ? "#ffb74d" : running ? "#00a4dc" : ok ? "#81c784" : "#ff8a80";
                     el("tsjProgressSource").textContent = source ? "Kilde " + fmt(get("CurrentSourceIndex")) + "/" + fmt(get("TotalSources")) + ": " + source : "";
                     el("tsjProgressPhase").textContent = get("Phase");
                     el("tsjProgressTitle").textContent = get("CurrentItemTitle");
@@ -656,7 +809,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         ["Godkendte", valid, "#76d5af"], ["DRM", drm, "#b9a2ff"], ["Intet link", missing, "#eebd81"],
                         ["Tekniske fejl", failed, "#ff8e9c"], ["Kategorifravalg", filtered, "#61b4ec"], ["Uafklarede", unknown, "#8392aa"]
                     ]);
-                    renderSeriesRate(get("StartedUtc") + "|" + get("CurrentSourceIndex") + "|" + source, checked, running, waiting);
+                    renderSeriesRate(get("StartedUtc") + "|" + get("CurrentSourceIndex") + "|" + source, checked, running, waiting || paused || stopped);
                     const cores = number(get("ServerLogicalCpus",0)), memory = number(get("ProcessMemoryMb",0));
                     const cpu = get("ProcessCpuPercent",null);
                     const metrics = [];
@@ -693,12 +846,12 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         get("RecentErrors", []), "Tekniske hændelser", !running);
                     renderRecent(el("tsjProgressSkipped"), el("tsjProgressSkippedSummary"), el("tsjProgressSkippedList"),
                         get("RecentSkipped", []), "Utilgængelige titler (ikke fejl)", false);
-                    setSyncBusy(running);
+                    setSyncBusy(running || paused || stopRequested);
                     if (completed && !running && !syncStarting) {
                         const key = get("StartedUtc") + "|" + get("FinishedUtc") + "|" + get("Message");
                         if (key !== lastCompletedKey) {
                             lastCompletedKey = key;
-                            loadConfig(false, true).then(() => setStatus(get("Message"), !ok));
+                            loadConfig(false, true).then(() => setStatus(get("Message"), !ok && !stopped));
                         }
                     }
                 }
@@ -719,9 +872,11 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                             el("tsjProgressPanel").style.display = "block";
                             stopWave();
                             rateSample = null;
+                            controlSnapshot = null;
+                            renderSyncControls();
                             el("tsjProgressConnection").textContent = "Kan ikke hente status lige nu. Prøver igen automatisk.";
                         }
-                        if (pollActive && generation === pollGeneration) pollTimer = setTimeout(tick, syncBusy || syncStarting ? 1000 : 3000);
+                        if (pollActive && generation === pollGeneration) pollTimer = setTimeout(tick, syncBusy || syncStarting || controlAwaiting ? 1000 : 3000);
                     }
                     tick();
                 }
@@ -868,7 +1023,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     currentConfig.TriggerLibraryScan = page.querySelector("#tsjTriggerScan").checked;
                     currentConfig.AutoResumePartialSync = page.querySelector("#tsjAutoPartialSync").checked;
                     currentConfig.WorkerMode = el("tsjWorkerMode").value === "auto" ? "auto" : "manual";
-                    currentConfig.WorkerCount = Math.max(1, Math.min(8, parseInt(el("tsjWorkers").value, 10) || 2));
+                    currentConfig.WorkerCount = Math.max(1, Math.min(16, parseInt(el("tsjWorkers").value, 10) || 2));
                     currentConfig.PartialSyncDelayMinutes = Math.max(1, Math.min(120, parseInt(page.querySelector("#tsjPartialDelayMin").value, 10) || 5)); currentConfig.PartialSyncBatchSize = Math.max(0, Math.min(500, parseInt(el("tsjPartialBatchSize").value, 10) || 0));
                     currentConfig.CatalogIntervalHours = Math.max(0, Math.min(8760, parseInt(el("tsjHours").value, 10) || 0));
                     for (const key of ["ExtendedMetadata","IncludePeople","DownloadCovers","DownloadBackgrounds","DownloadExtras","UpdateNfo","PreserveFields"]) currentConfig[key] = el("tsj"+key).checked;
@@ -923,7 +1078,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         page.querySelector("#tsjTriggerScan").checked = currentConfig.TriggerLibraryScan !== false;
                         page.querySelector("#tsjAutoPartialSync").checked = currentConfig.AutoResumePartialSync !== false;
                         el("tsjWorkerMode").value = prop(currentConfig,"WorkerMode","manual") === "auto" ? "auto" : "manual";
-                        el("tsjWorkers").value = String(Math.max(1, Math.min(8, parseInt(prop(currentConfig,"WorkerCount",2), 10) || 2)));
+                        el("tsjWorkers").value = String(Math.max(1, Math.min(16, parseInt(prop(currentConfig,"WorkerCount",2), 10) || 2)));
                         el("tsjManualWorkers").hidden = el("tsjWorkerMode").value === "auto";
                         page.querySelector("#tsjPartialDelayMin").value = currentConfig.PartialSyncDelayMinutes || 5; page.querySelector("#tsjPartialBatchSize").value = currentConfig.PartialSyncBatchSize ?? 120;
                         for (const key of ["ExtendedMetadata","IncludePeople","DownloadCovers","DownloadBackgrounds","DownloadExtras","UpdateNfo","PreserveFields"]) el("tsj"+key).checked = currentConfig[key] !== false;
@@ -971,6 +1126,11 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         : "TinyOnlineSource/StartSync";
                     page.querySelector('[data-tab="0"]').click();
                     syncStarting = true;
+                    controlSnapshot = null;
+                    controlNotice = "";
+                    controlError = false;
+                    renderSyncControls();
+                    workerKey = ""; workerLast = []; writerLast = "";
                     setSyncBusy(true);
                     el("tsjProgressPanel").style.display = "block";
                     el("tsjProgressState").textContent = "Starter";
@@ -1009,6 +1169,16 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                 function bindEvents() {
                     if (initialized) return;
                     initialized = true;
+                    for (const [action,id] of Object.entries(controlButtons)) {
+                        el(id).addEventListener("click", () => requestSyncControl(action));
+                    }
+                    el("tsjMotionToggle").addEventListener("click", () => {
+                        const panel = el("tsjProgressPanel");
+                        const enabled = panel.dataset.motion !== "on";
+                        if (enabled) panel.dataset.motion = "on";
+                        else panel.removeAttribute("data-motion");
+                        el("tsjMotionToggle").setAttribute("aria-pressed", String(enabled));
+                    });
                     function view(tab) {
                         page.querySelectorAll("[data-view]").forEach(v => v.hidden = v.dataset.view !== tab);
                         page.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === tab)));

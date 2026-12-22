@@ -23,14 +23,14 @@ public class PluginConfiguration : BasePluginConfiguration
     public int WorkerCount { get; set; } = 2;
 
     // Manual is the backwards-compatible default. Automatic is deliberately
-    // conservative about the remote source, with at most four concurrent titles.
+    // conservative about the remote source, with at most eight concurrent titles.
     public string WorkerMode { get; set; } = "manual";
 
     public int EffectiveWorkerCount(int? logicalCpus = null)
     {
         if (string.Equals(WorkerMode, "auto", StringComparison.OrdinalIgnoreCase))
-            return Math.Clamp((logicalCpus ?? Environment.ProcessorCount) / 2, 1, 4);
-        return Math.Clamp(WorkerCount, 1, 8);
+            return Math.Clamp((logicalCpus ?? Environment.ProcessorCount) / 2, 1, 8);
+        return Math.Clamp(WorkerCount, 1, 16);
     }
 
     public string LastCatalogAttemptUtc { get; set; } = "";
