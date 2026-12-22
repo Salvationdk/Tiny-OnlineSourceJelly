@@ -13,6 +13,19 @@ static void Assert(bool condition, string message)
 // The Jellyfin page loader may interpret JavaScript interpolation as localization.
 var configPage = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "configPage.html"));
 Assert(!configPage.Contains("$" + "{", StringComparison.Ordinal), "Avoid localization tokens inside the plugin page");
+var fm = FMoviesCatalog.Parse("""
+    <a href="/movies/proxies-2026-V1623160S/">Proxies <span>MOVIE</span></a>
+    <a href="/movies/proxies-2026-V1623160S/">Watch Movie</a>
+    <a href="https://fmovies24.click/movies/dune-2021-V438631S/"><span>2021</span><h2>Dune</h2></a>
+    <a href="/serie/438631/test/">Test <span>SERIE</span></a>
+    <a href="/movies/proxies-2026-V1623160S/play/#video-player">Play</a>
+    <a href="https://example.org/movies/other-2026-V550S/">Other</a>
+    <a data-href="/movies/advert-2026-V551S/">Advert</a>
+    <script><a href="/movies/fake-2026-V123S/">Fake</a></script>
+    <video src="https://example.org/intro.mp4"></video>
+    """);
+Assert(fm.Length == 3 && fm[0].Title == "Dune" && fm[0].Year == "2021" &&
+    fm[1].Title == "Proxies" && fm[2].Kind == "Serie", "FMovies24 index and media isolation");
 var catalogFilms = HdfCatalog.Parse("""
     <a href="/movies/dune-part-three-F1170608S/">Dune: Part Three <span>FILME</span></a>
     <a href="/movies/dune-part-three-F1170608S/">Watch Movie</a>

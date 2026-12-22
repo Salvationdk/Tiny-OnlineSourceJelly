@@ -195,6 +195,14 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     <select id="tsjVideoChoice" is="emby-select" aria-label="Vælg video"></select>
                     <button is="emby-button" type="button" class="raised tsj-action" data-mode="download">Gem video i bibliotek</button>
                     <div id="tsjSearchInfo" role="status"></div>
+                    <details id="tsjFm" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
+                        <summary>FMovies24 · Film og serier</summary>
+                        <p>Forsidens titler · Ingen bekræftet HLS-stream. Korte introduktionsklip eksporteres ikke til Jellyfin.</p>
+                        <button type="button" id="tsjFmReload">Opdater oversigt</button>
+                        <input type="search" id="tsjFmSearch" placeholder="Søg blandt titler fra FMovies24" aria-label="Søg i FMovies24" />
+                        <div id="tsjFmStatus" role="status"></div>
+                        <ul id="tsjFmList" style="max-height:28em;overflow:auto;line-height:2"></ul>
+                    </details>
                     <details id="tsjHdf" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
                         <summary>HDFMovies · Filmoversigt</summary>
                         <p>Titler fra HDFMovies’ forside. Afspilning er ikke verificeret. Ingen film føjes til Jellyfins afspilningsbibliotek herfra.</p>
@@ -796,37 +804,42 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                 function bindEvents() {
                     if (initialized) return;
                     initialized = true;
-                    let movies = [], latest = "", loadingHdf = false;
-                    function filterHdf() {
-                        const query = el("tsjHdfSearch").value.trim().toLowerCase();
-                        const filtered = movies.filter(x => x.toLowerCase().includes(query));
-                        el("tsjHdfList").replaceChildren(...filtered.map(title => {
-                            const li = document.createElement("li");
-                            li.textContent = title;
-                            return li;
-                        }));
-                        el("tsjHdfStatus").textContent = filtered.length + " af " + movies.length + " titler · " + latest;
-                    }
-                    async function loadHdf(refresh) {
-                        if (loadingHdf) return;
-                        loadingHdf = true;
-                        el("tsjHdfReload").disabled = true;
-                        el("tsjHdfStatus").textContent = "Henter filmoversigt…";
-                        try {
-                            const res = await ApiClient.ajax({type:"GET", url:ApiClient.getUrl("TinyOnlineSource/HdfCatalog",{refresh}), dataType:"json"});
-                            movies = prop(res,"Movies",[]).map(x => prop(x,"Title","")).filter(Boolean);
-                            const date = prop(res,"Updated","");
-                            latest = prop(res,"Warning","") + (date ? " Opdateret " + new Date(date).toLocaleString("da-DK") : "");
-                        } catch { latest = "Kunne ikke hente HDFMovies."; }
-                        finally {
-                            loadingHdf = false;
-                            el("tsjHdfReload").disabled = false;
-                            filterHdf();
+                    function bindCatalog(prefix, endpoint, name) {
+                        const field = suffix => el(prefix + suffix);
+                        let movies = [], latest = "", loadingHdf = false;
+                        function filterHdf() {
+                            const query = field("Search").value.trim().toLowerCase();
+                            const filtered = movies.filter(x => x.toLowerCase().includes(query));
+                            field("List").replaceChildren(...filtered.map(title => {
+                                const li = document.createElement("li");
+                                li.textContent = title;
+                                return li;
+                            }));
+                            field("Status").textContent = filtered.length + " af " + movies.length + " titler · " + latest;
                         }
+                        async function loadHdf(refresh) {
+                            if (loadingHdf) return;
+                            loadingHdf = true;
+                            field("Reload").disabled = true;
+                            field("Status").textContent = "Henter filmoversigt…";
+                            try {
+                                const res = await ApiClient.ajax({type:"GET", url:ApiClient.getUrl("TinyOnlineSource/" + endpoint,{refresh}), dataType:"json"});
+                                movies = prop(res,"Movies",[]).map(x => [prop(x,"Title",""),prop(x,"Year",""),prop(x,"Kind","")].filter(Boolean).join(" · ")).filter(Boolean);
+                                const date = prop(res,"Updated","");
+                                latest = prop(res,"Warning","") + (date ? " Opdateret " + new Date(date).toLocaleString("da-DK") : "");
+                            } catch { latest = "Kunne ikke hente " + name + "."; }
+                            finally {
+                                loadingHdf = false;
+                                field("Reload").disabled = false;
+                                filterHdf();
+                            }
+                        }
+                        field("").addEventListener("toggle", () => { if (field("").open) loadHdf(false); });
+                        field("Reload").addEventListener("click", () => loadHdf(true));
+                        field("Search").addEventListener("input",filterHdf);
                     }
-                    el("tsjHdf").addEventListener("toggle", () => { if (el("tsjHdf").open) loadHdf(false); });
-                    el("tsjHdfReload").addEventListener("click", () => loadHdf(true));
-                    el("tsjHdfSearch").addEventListener("input",filterHdf);
+                    bindCatalog("tsjFm","FMoviesCatalog","FMovies24");
+                    bindCatalog("tsjHdf","HdfCatalog","HDFMovies");
                     function view(tab) {
                         page.querySelectorAll("[data-view]").forEach(v => v.hidden = v.dataset.view !== tab);
                         page.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === tab)));
@@ -958,6 +971,13 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                             return;
                         }
 
+                        if (["https://fmovies24.click","https://fmovies24.click/","https://fmovies24.click/home","https://fmovies24.click/home/"].includes(url.toLowerCase())) {
+                            if (editing) { el("tsjEditNotice").textContent = "Åbn FMovies24 under Bibliotek. Den eksisterende kilde er uændret."; return; }
+                            view("1");
+                            el("tsjFm").open = true;
+                            el("tsjFm").scrollIntoView({block:"center"});
+                            return;
+                        }
                         if (/^https:\/\/hdfmovies\.com(?:\/home-fmovies)?\/?$/i.test(url)) {
                             if (editing) { el("tsjEditNotice").textContent = "Åbn HDFMovies under Bibliotek. Den eksisterende kilde er uændret."; return; }
                             view("1");
