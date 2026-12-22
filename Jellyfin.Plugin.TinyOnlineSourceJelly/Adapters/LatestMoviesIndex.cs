@@ -3,8 +3,9 @@ using System.Text.Json;
 
 namespace Jellyfin.Plugin.TinyOnlineSourceJelly.Adapters;
 
+public sealed record LatestEpisode(int Id,int Season,int Number,string Title,string Plot,string Aired,int Runtime,string Still);
 public sealed record LatestFilm(int Id,string Title,string Year,string Rating,bool Detail,bool Latest,bool Search = false,
-    bool Series = false,string Plot = "",string Genres = "",string Poster = "",string Original = "",string Language = "",string Premiere = "");
+    bool Series = false,string Plot = "",string Genres = "",string Poster = "",string Original = "",string Language = "",string Premiere = "",LatestEpisode[]? Episodes = null);
 
 internal static class LatestMoviesIndex
 {
@@ -30,6 +31,7 @@ internal static class LatestMoviesIndex
                     item.Year is not { Length: <= 4 } || item.Rating is not { Length: <= 5 }) continue;
                 index.TryGetValue((item.Series,item.Id),out var prior);
                 index[(item.Series,item.Id)] = item with {
+                    Episodes = item.Series ? (prior?.Episodes ?? []).Concat(item.Episodes ?? []).Where(x=>x is { Id: > 0, Season: >= 0 and <= 999, Number: >= 1 and <= 9999 }).GroupBy(x=>(x.Season,x.Number)).Select(g=>g.Last()).ToArray() : null,
                     Plot = Keep(item.Plot,prior?.Plot,6000), Genres = Keep(item.Genres,prior?.Genres,500),
                     Poster = Keep(item.Poster,prior?.Poster,128), Original = Keep(item.Original,prior?.Original,240),
                     Language = Keep(item.Language,prior?.Language,24), Premiere = Keep(item.Premiere,prior?.Premiere,10),
@@ -52,7 +54,10 @@ internal static class LatestMoviesIndex
                 foreach (var movie in index.Values)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (changed==null || changed.Contains((movie.Series,movie.Id))) Export(output,movie,updateNfo,false);
+                    if (changed!=null && !changed.Contains((movie.Series,movie.Id))) continue;
+                    Export(output,movie,updateNfo,false);
+                    if (movie.Series)
+                        foreach (var ep in movie.Episodes ?? []) WriteEpisode(output,movie,ep,updateNfo);
                 }
             }
             var movies = index.Values.OrderByDescending(x => x.Year).ThenBy(x => x.Title).ToArray();
@@ -117,6 +122,35 @@ internal static class LatestMoviesIndex
         finally { File.Delete(temp); }
     }
 
+    private static void WriteEpisode(string output,LatestFilm show,LatestEpisode ep,bool update)
+    {
+        var dir = SafeFolder(output,"Serier","tmdb-"+show.Id,$"Season {ep.Season:00}");
+        var file = Path.Combine(dir,$"S{ep.Season:00}E{ep.Number:00}.nfo");
+        var marker = $"<!-- TinyOnlineSourceJelly 123MoviesPlay {show.Id} {ep.Season} {ep.Number} -->";
+        if (new FileInfo(file).LinkTarget != null) return;
+        if (File.Exists(file))
+        {
+            if (!update) return;
+            using var reader = File.OpenText(file);
+            if (reader.ReadLine()!=marker) return;
+        }
+        static string Text(string? text,int max) => new string((text??"").Where(System.Xml.XmlConvert.IsXmlChar).Take(max).ToArray());
+        var root = new XElement("episodedetails",
+            new XElement("title",Text(ep.Title,300)),new XElement("showtitle",Text(show.Title,240)),
+            new XElement("season",ep.Season),new XElement("episode",ep.Number),
+            new XElement("uniqueid",new XAttribute("type","tmdb"),new XAttribute("default","true"),ep.Id));
+        if (!string.IsNullOrEmpty(ep.Plot)) root.Add(new XElement("plot",Text(ep.Plot,6000)));
+        if (ep.Runtime>0) root.Add(new XElement("runtime",ep.Runtime));
+        if (DateOnly.TryParseExact(ep.Aired,"yyyy-MM-dd",out _)) root.Add(new XElement("aired",ep.Aired));
+        if (System.Text.RegularExpressions.Regex.IsMatch(ep.Still??"",@"^/[a-zA-Z0-9_-]+\.(jpg|png|webp)$"))
+            root.Add(new XElement("thumb","https://image.tmdb.org/t/p/w500"+ep.Still));
+        var xml=marker+"\n"+root;
+        if (File.Exists(file) && File.ReadAllText(file)==xml) return;
+        var temp=file+"."+Guid.NewGuid().ToString("N");
+        try { File.WriteAllText(temp,xml); File.Move(temp,file,true); }
+        finally { File.Delete(temp); }
+    }
+
     private static readonly HttpClient Video = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 3_000_000 };
     internal static bool Allowed(string url) => url.Length < 1024 && System.Text.RegularExpressions.Regex.IsMatch(url,
@@ -139,7 +173,7 @@ internal static class LatestMoviesIndex
             }
             else count++;
             if (!Uri.TryCreate(target,UriKind.Absolute,out var uri) || uri.Scheme!="https" ||
-                uri.Host is not ("fastlamp.top" or "rapidbrook.top" or "trueatom.top" or "moon.goldenkite.top") ||
+                uri.Host is not ("olivewave.top" or "mistyleaf.top" or "fastlamp.top" or "rapidbrook.top" or "trueatom.top" or "moon.goldenkite.top") ||
                 !uri.IsDefaultPort || uri.UserInfo.Length!=0 || target.Contains('\\')) return false;
         }
         return count > 0 && times == count;

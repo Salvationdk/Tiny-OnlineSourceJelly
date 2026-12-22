@@ -23,7 +23,7 @@ try
     await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Example","2025","",false,false,true)],default);
     var refreshed = await LatestMoviesIndex.MergeAsync(indexPath,[new(2,"Example","2026","",false,true)],default,true);
     var folder123 = Path.GetDirectoryName(indexPath)!;
-    var both = await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Series","2024","7.2",false,false,Series:true,Plot:"A & B",Genres:"Drama|Action")],default,output:folder123);
+    var both = await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Series","2024","7.2",false,false,Series:true,Plot:"A & B",Genres:"Drama|Action",Episodes:[new(999,2,7,"Example & title","Plot","2026-10-01",24,"")])],default,output:folder123);
     var seriesFile = Path.Combine(folder123,"123MoviesPlay","Serier","tmdb-1","tvshow.nfo");
     Assert(both.Length == 3 && File.Exists(Path.Combine(folder123,"123MoviesPlay","Film","tmdb-1","movie.nfo"))
         && System.Xml.Linq.XElement.Load(seriesFile).Elements("genre").Count()==2,"Separate 123Movies folders");
@@ -32,6 +32,10 @@ try
     var seriesTarget = LatestMoviesIndex.Targets(both.Single(x=>x.Series),folder123,["1:2:7","1","1:2:../","2:1:3"]).Single();
     Assert(seriesTarget.File.EndsWith(Path.Combine("Serier","tmdb-1","Season 02","S02E07.strm")) &&
         !LatestMoviesIndex.ValidKey("1:1:0"), "Vidy episode folder and key validation");
+    var episodeXml = System.Xml.Linq.XElement.Load(Path.ChangeExtension(seriesTarget.File,".nfo"));
+    Assert(episodeXml.Element("title")?.Value=="Example & title" && episodeXml.Element("episode")?.Value=="7" &&
+        episodeXml.Element("aired")?.Value=="2026-10-01","Episode data next to stream");
+    Assert(LatestMoviesIndex.ValidPlaylist("#EXTM3U\n#EXT-X-MAP:URI=\"https://olivewave.top/init.mp4\"\n#EXTINF:7,\nhttps://olivewave.top/file.m4s\n#EXT-X-ENDLIST"),"Series segment host");
     File.WriteAllText(seriesTarget.File,"manual");
     Assert(LatestMoviesIndex.Targets(both.Single(x=>x.Series),folder123,null).Single().File == seriesTarget.File,"Scheduled episode lookup");
     File.Delete(seriesTarget.File);
