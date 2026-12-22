@@ -1,6 +1,6 @@
 # WORK.md – fælles overdragelse
 
-Opdateret 2026-12-22 af A.I.O. Arbejdsgrundlag: `main`, sidste tidligere udgivelse `v1.0.0.34` (manifestcommit 61b6d07). Nyeste verificerede udgivelse: v1.0.0.35. Nyeste version læses altid fra manifestet og verificeres mod release-aktivet.
+Opdateret 2026-12-22 af A.I.O. Arbejdsgrundlag: `main`, sidste tidligere udgivelse `v1.0.0.34` (manifestcommit 61b6d07). Nyeste verificerede udgivelse: v1.0.0.36. Nyeste version læses altid fra manifestet og verificeres mod release-aktivet.
 
 ## Regler for samarbejde
 - Start med at hente seneste main og læse WORK.md, PLAN.md og DECISIONS.md. Genlæs før ændringer og før push.
@@ -37,9 +37,12 @@ Ejerens v1.0.0.35-log bekræfter en fuld titelkontrol på 5.928: 4.791 godkendte
 | UI-01 | A.I.O. | Implementeret | Animation ved faktisk aktivitet, resultatfordeling, målt titeltempo, systeminformation |
 | UI-02 | A.I.O. | Implementeret | Titelworkers og separat serverbaseret eksportworker med aktuelle operationer/historik |
 | PERF-01 | A.I.O. | Implementeret | Manuel 1–8 / Auto (1–4 baseret på serverens tildelte processorer); respekter DR-begrænsninger |
-| REL-02 | A.I.O. | Afventer build | Samlet udgivelse efter integrationstest |
+| REL-02 | A.I.O. | Udgivet og verificeret | v1.0.0.36, build 36, ZIP + manifest |
 | QA-03 | Ejer | Afventer | Opdater, kør ny DRTV-sync, vurder log, check animation og manuel/auto |
 
 Teknisk: .NET-regressioner og produktionsbuild er gennemført lokalt. Fixturetest Chromium 138 ved 1280×920, 390×844 og 1024×768 med reduceret bevægelse. Tests dækker 1.137 DRM-resultater separat, overgang af gamle komplette rapporter, korrekt tælling/checkpoint, forældet listeside og allerede prefetch'et liste, 500 og ratebegrænsning, selektiv oprydning, faktisk eksportfase og annullering, autentiske måledata og responsiv UI. Anonymt offentligt DR-katalogopslag fra cloud gav HTTP 403, så den konkrete liste fra brugerens kørsel kan endnu ikke identificeres live. Ved en virkelig ukendt liste er advarsel korrekt og ukendte eksisterende medier bevares. Ingen live NAS-installation eller DRM-omgåelse. Ny full scan vil diagnosticere liste-ID, hvis den fortsat forekommer.
 
 Validering af dashboard kan gentages lokalt: `python3 tests/dashboard_fixture.py /tmp/tlj-fixture.html` og `node tests/dashboard_browser.cjs /tmp/tlj-fixture.html` med Playwright Core og Chromium tilgængelig. Angiv eventuelt miljøvariablerne TLJ_PLAYWRIGHT (modulsti), TLJ_CHROMIUM (browsersti) og TLJ_CHROMIUM_ARGS (JSON-array). Ingen ekstern trafik; alle data er syntetiske. Endelig integreret produktionsbuild: 0 fejl, 0 advarsler; .NET-konsoltests og alle tre browserformater bestod.
+
+### Udgivet v1.0.0.36
+[GitHub-release](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/releases/tag/v1.0.0.36), tag commit 7d66cdc62ef9e133f8b2ee288ba71c75c47f0320. [Build 36](https://github.com/Salvationdk/Tiny-OnlineSourceJelly/actions/runs/51072478940) bestod; manifestets MD5 df0890b30c5c090f006ed5c63d735c2d matcher downloadet ZIP; ZIP-integritet og meta.json version/ABI verificeret. Ingen fysisk v36-test. Næste pakke QA-03 afventer ejerens nye fulde DRTV-log og test af arbejdsoverblik. Ingen aktiv reservation.
