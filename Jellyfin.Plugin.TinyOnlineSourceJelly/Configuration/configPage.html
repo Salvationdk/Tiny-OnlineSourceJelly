@@ -198,7 +198,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     <div id="tsjSearchInfo" role="status"></div>
                     <details style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
                         <summary>StreamIMDB · Film (HLS)</summary>
-                        <p>Brug forsiden eller en enkelt /movie/-adresse. Kun direkte HLS-mastere på streamimdb.ru med en læsbar videovariant kan tilføjes. Serier og indlejrede afspillere understøttes ikke. Titler bevares, når de forlader forsiden.</p>
+                        <p>Brug forsiden eller en enkelt /movie/-adresse. Kilden søger efter HLS i videoelementer, afspillerdata og lokale afspillere på streamimdb.ru. Serier og eksterne afspillere understøttes ikke. Titler bevares, når de forlader forsiden.</p>
                         <button type="button" id="tsjStreamSetup">Tilføj StreamIMDB som kilde</button>
                     </details>
                     <details id="tsjFm" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
@@ -631,10 +631,11 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         const grouped = new Map();
                         for (const issue of issues) {
                             const msg = String(issue);
-                            const split = msg.lastIndexOf("): ");
+                            const separator = /^[a-z0-9-]+ · /i.test(msg) ? " · " : "): ";
+                            const split = separator === " · " ? msg.indexOf(separator) : msg.lastIndexOf(separator);
                             const reason = split >= 0 ? msg.slice(split+3) : "Andre hændelser";
                             if (!grouped.has(reason)) grouped.set(reason, []);
-                            grouped.get(reason).push(split >= 0 ? msg.slice(0,split+1) : msg);
+                            grouped.get(reason).push(split >= 0 ? msg.slice(0,split+(separator === " · " ? 0 : 1)) : msg);
                         }
                         const details = issues.length ? "<details><summary>Første registrerede problemer · " + issues.length + " vist (maks. 50)</summary>" +
                             Array.from(grouped, ([reason, entries]) => "<details><summary>" + escapeHtml(reason) + " (" + entries.length + ")</summary><ul>" +

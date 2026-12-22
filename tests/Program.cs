@@ -24,6 +24,16 @@ var deniedScan = await movieSource.ScrapeItemsAsync(new SourceEntry { Url = "htt
 Assert(deniedScan.AbortExport && deniedScan.ErrorMessage.Contains("451"),"StreamIMDB preserve on 451");
 var playbackResult = await movieSource.Playback("abc-example",default);
 Assert(playbackResult.Best?.Playlist.Contains("https://streamimdb.ru/media/full.m3u8") == true,"StreamIMDB fresh playback");
+foreach (var sampleId in new[] { "config", "frame", "lazy" })
+{
+    var direct = await movieSource.Playback(sampleId,default);
+    Assert(direct.Best?.Playlist.Contains("https://streamimdb.ru/media/segment.ts") == true &&
+        direct.Best.Height == 0, "StreamIMDB direct playlist " + sampleId);
+}
+var outsidePlayer = await movieSource.Playback("external",default);
+Assert(!outsidePlayer.Result.Success && outsidePlayer.Result.Error.Contains("Ekstern iframe"),"StreamIMDB external iframe");
+var brokenPlaylist = await movieSource.Playback("broken",default);
+Assert(!brokenPlaylist.Result.Success && brokenPlaylist.Result.Error.Contains("anden vært"),"StreamIMDB reject cross-host media");
 var fm = FMoviesCatalog.Parse("""
     <a href="/movies/proxies-2026-V1623160S/">Proxies <span>MOVIE</span></a>
     <a href="/movies/proxies-2026-V1623160S/">Watch Movie</a>
@@ -296,6 +306,14 @@ sealed class MoviePages : HttpMessageHandler
             "/movie/abc-example" => "<title>Watch Example (2025) Online Free | StreamIMDB</title><video><source src='/media/master.m3u8'></video>",
             "/movie/clip" => "<video src='intro.mp4'></video><script><source src='/media/master.m3u8'></script>",
             "/movie/blocked" => null,
+            "/movie/config" => """<script type="application/json">{"contentUrl":"\/media\/full.m3u8?x=1\u0026y=2"}</script>""",
+            "/movie/frame" => "<iframe src='/embed/123'></iframe>",
+            "/embed/123" => "<video data-src='../media/full.m3u8'></video>",
+            "/movie/lazy" => "<div data-hls='/missing.m3u8'></div><div data-file='/media/full.m3u8'></div>",
+            "/missing.m3u8" => "<html>Not a playlist</html>",
+            "/movie/external" => "<iframe src='https://example.net/embed/test'></iframe>",
+            "/movie/broken" => "<video src='/broken.m3u8'></video>",
+            "/broken.m3u8" => "#EXTM3U\n#EXTINF:5,\nhttps://example.net/stream.ts\n#EXT-X-ENDLIST",
             "/media/master.m3u8" => "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nfull.m3u8",
             "/media/full.m3u8" => "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nsegment.ts\n#EXT-X-ENDLIST",
             _ => throw new Exception("Unexpected path")

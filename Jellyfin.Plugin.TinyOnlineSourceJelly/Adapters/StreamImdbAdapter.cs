@@ -39,39 +39,117 @@ public sealed class StreamImdbAdapter : IWebKildeAdapter
         return await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
     }
 
+    private static IEnumerable<string> MediaSources(string html,string raw)
+    {
+        foreach (var src in Links(html,"""<(?:video|source)\s[^>]{0,2048}?\s?(?<![\w-])(?:data-)?src\s*=\s*["']([^"']+)["']"""))
+            yield return src;
+        foreach (var src in Links(html,"""\sdata-(?:hls|stream|playlist|video-url|file)\s*=\s*["']([^"']+)["']"""))
+            yield return src;
+        // Read literal player configuration values only. Never evaluate script code.
+        foreach (var script in Links(raw,@"(?s)<script\b[^>]*>(.*?)</script\s*>"))
+        {
+            var json = Regex.Replace(script,@"<[^>]*>"," ",RegexOptions.None,TimeSpan.FromSeconds(1)).Replace(@"\/","/").Replace(@"\u002F","/",StringComparison.OrdinalIgnoreCase)
+                .Replace(@"\u0026","&");
+            foreach (var src in Links(json,"""(?:^|[,{;\s])["']?(?:contentUrl|file|hls|hlsUrl|playlistUrl|streamUrl|src)["']?\s*[:=]\s*["']([^"'<>\s]{1,2048}\.m3u8(?:\?[^"'<>\s]*)?)["']"""))
+                yield return src;
+        }
+    }
+
+    private BestHls ValidateMedia(Uri origin,string body,BestHls? master)
+    {
+        var lines = body.TrimStart('\uFEFF').Split('\n',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
+        if (lines.FirstOrDefault() != "#EXTM3U") throw new FormatException("Svaret er ikke HLS.");
+        if (lines.Any(l => l.StartsWith("#EXT-X-KEY:") && l != "#EXT-X-KEY:METHOD=NONE"))
+            throw new FormatException("Krypteret HLS-variant.");
+        if (!lines.Contains("#EXT-X-ENDLIST")) throw new FormatException("HLS uden afsluttet videoliste.");
+        string Absolute(string value)
+        {
+            if (!Uri.TryCreate(origin,value,out var target) || !IsAllowedStreamHost(target.AbsoluteUri))
+                throw new FormatException("HLS-segment eller medie på anden vært.");
+            return target.AbsoluteUri;
+        }
+        int segments = 0, durations = 0;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].StartsWith("#EXTINF:")) durations++;
+            if (!lines[i].StartsWith('#'))
+            {
+                lines[i] = Absolute(lines[i]);
+                segments++;
+            }
+            else if (lines[i].Contains("URI="))
+            {
+                if (!lines[i].Contains("URI=\"")) throw new FormatException("Ugyldig HLS-ressource.");
+                lines[i] = Regex.Replace(lines[i],"URI=\"([^\"]+)\"",m => "URI=\"" + Absolute(m.Groups[1].Value) + "\"");
+            }
+        }
+        if (segments == 0 || durations != segments) throw new FormatException("Ufuldstændig liste over HLS-segmenter.");
+        return master ?? new BestHls(string.Join("\n",lines)+"\n",0,0);
+    }
+
+    private async Task<BestHls> ResolvePlaylist(Uri url,CancellationToken token)
+    {
+        var body = await Read(url.AbsoluteUri,token).ConfigureAwait(false);
+        if (!body.TrimStart('\uFEFF').StartsWith("#EXTM3U")) throw new FormatException("HLS-link returnerede ikke en playliste.");
+        if (body.Contains("#EXT-X-SESSION-KEY")) throw new FormatException("HLS-master med sessionsnøgle.");
+        if (!body.Contains("#EXT-X-STREAM-INF:")) return ValidateMedia(url,body,null);
+        var best = BestHls.Parse(url,body,IsAllowedStreamHost)
+            ?? throw new FormatException("HLS-master uden læsbar opløsning eller bitrate.");
+        var variant = new Uri(best.Playlist.TrimEnd().Split('\n').Last().Trim());
+        return ValidateMedia(variant,await Read(variant.AbsoluteUri,token).ConfigureAwait(false),best);
+    }
+
     private async Task<(StreamResolution Result,MediaItemInfo? Item,BestHls? Best)> Find(string id,CancellationToken token)
     {
         if (!Valid(id)) return (StreamResolution.Fail("Ugyldigt film-id."),null,null);
         var page = new Uri(Root+"movie/"+id);
-        var html = Clean(await Read(page.AbsoluteUri,token).ConfigureAwait(false));
+        var raw = await Read(page.AbsoluteUri,token).ConfigureAwait(false);
+        var html = Clean(raw);
         var title = Regex.Match(html,@"(?is)<title\b[^>]*>(.*?)</title>",RegexOptions.None,TimeSpan.FromSeconds(1)).Groups[1].Value;
         title = WebUtility.HtmlDecode(title).Trim();
         var year = Regex.Match(title,@"\((\d{4})\)");
         title = Regex.Replace(title,@"(?i)^Watch\s+|\s+\(\d{4}\).*|\s+\|.*","").Trim();
         if (title.Length is 0 or > 200) title = id.Replace('-',' ');
-        foreach (var src in Links(html,"""<(?:video|source)\s[^>]{0,2048}?(?<![\w-])src\s*=\s*["']([^"']+)["']""").Distinct().Take(8))
+        var candidates = new HashSet<Uri>();
+        var reasons = new HashSet<string>();
+        void Collect(Uri origin,string content,string cleaned)
         {
-            if (!Uri.TryCreate(page,src,out var u) || !IsAllowedStreamHost(u.AbsoluteUri) ||
-                !u.AbsolutePath.EndsWith(".m3u8",StringComparison.OrdinalIgnoreCase)) continue;
-            var master = await Read(u.AbsoluteUri,token).ConfigureAwait(false);
-            if (master.Contains("#EXT-X-SESSION-KEY")) continue;
-            var best = BestHls.Parse(u,master,IsAllowedStreamHost);
-            if (best == null) continue;
-            var variant = best.Playlist.TrimEnd().Split('\n').Last().Trim();
-            var media = await Read(variant,token).ConfigureAwait(false);
-            if (!media.TrimStart('\uFEFF').StartsWith("#EXTM3U") || media.Contains("#EXT-X-KEY") ||
-                !media.Contains("#EXTINF:") || !media.Contains("#EXT-X-ENDLIST")) continue;
-            var segments = media.Split('\n',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
-                .Where(x => !x.StartsWith('#')).Concat(Links(media,@"\bURI=""([^""]+)""")).ToArray();
-            if (segments.Length == 0 || !segments.All(x => Uri.TryCreate(new Uri(variant),x,out var segment) &&
-                IsAllowedStreamHost(segment.AbsoluteUri))) continue;
+            foreach (var src in MediaSources(cleaned,content))
+            {
+                if (!Uri.TryCreate(origin,src,out var u) || !u.AbsolutePath.EndsWith(".m3u8",StringComparison.OrdinalIgnoreCase)) continue;
+                if (IsAllowedStreamHost(u.AbsoluteUri)) candidates.Add(u);
+                else reasons.Add("HLS-link på anden vært eller uden HTTPS");
+            }
+        }
+        Collect(page,raw,html);
+        if (candidates.Count == 0)
+        {
+            foreach (var frame in Links(html,"""<iframe\s[^>]{0,2048}?(?<![\w-])(?:data-)?src\s*=\s*["']([^"']+)["']""").Distinct().Take(3))
+            {
+                if (!Uri.TryCreate(page,frame,out var player)) continue;
+                if (!IsAllowedStreamHost(player.AbsoluteUri)) { reasons.Add("Ekstern iframe"); continue; }
+                if (!Regex.IsMatch(player.AbsolutePath,@"^/(embed|player|watch)(/|$)")) { reasons.Add("Ukendt iframe"); continue; }
+                var embedded = await Read(player.AbsoluteUri,token).ConfigureAwait(false);
+                Collect(player,embedded,Clean(embedded));
+                if (candidates.Count == 0) reasons.Add("Indlejret afspiller uden direkte HLS");
+            }
+        }
+        foreach (var u in candidates.Take(8))
+        {
+            BestHls best;
+            try { best = await ResolvePlaylist(u,token).ConfigureAwait(false); }
+            catch (FormatException e) { reasons.Add(e.Message); continue; }
+            catch (HttpRequestException e) when (e.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            { reasons.Add("HLS-link udløbet eller ikke fundet"); continue; }
             return (StreamResolution.Ok(u.AbsoluteUri),new MediaItemInfo {
                 Provider = ProviderKey, ItemId = id, Title = title, Height = best.Height, Kbps = best.Kbps,
                 Year = year.Success ? int.Parse(year.Groups[1].Value) : null,
                 DirectStreamUrl = u.AbsoluteUri, UseRedirectEndpoint = false
             },best);
         }
-        return (StreamResolution.Fail("Ingen direkte HLS-master med læsbar videovariant på StreamIMDB."),null,null);
+        if (reasons.Count == 0) reasons.Add(raw.Contains(".m3u8",StringComparison.OrdinalIgnoreCase)
+            ? "M3U8 nævnt i ukendt format" : "Ingen HLS-adresse i filmsidens HTML eller afspillerdata");
+        return (StreamResolution.Fail(string.Join(" · ",reasons)),null,null);
     }
 
     private static bool Recoverable(Exception e,CancellationToken token) =>

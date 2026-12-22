@@ -97,7 +97,7 @@ public static partial class LibraryExporter
             onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
             cancellationToken.ThrowIfCancellationRequested();
 
-            var streamTarget = item.Height > 0 && cleanBaseUrl.Length > 0
+            var streamTarget = (item.Height > 0 || item.Provider == "streamimdb") && cleanBaseUrl.Length > 0
                 ? $"{cleanBaseUrl}/TinyOnlineSource/Best/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}/master.m3u8"
                 : item.UseRedirectEndpoint
                 ? $"{cleanBaseUrl}/TinyOnlineSource/Play/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}"
