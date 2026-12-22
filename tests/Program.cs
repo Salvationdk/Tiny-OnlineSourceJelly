@@ -34,6 +34,14 @@ workerConfig.WorkerMode = "manual";
 Assert(workerConfig.EffectiveWorkerCount(2) == 8, "Explicit manual worker choice on slower CPU");
 workerConfig.WorkerCount = 500;
 Assert(workerConfig.EffectiveWorkerCount() == 16, "Bounded worker limit");
+workerConfig.ExportWorkerMode = "auto";
+Assert(workerConfig.EffectiveExportWorkerCount(1) == 1 && workerConfig.EffectiveExportWorkerCount(8) == 2 &&
+    workerConfig.EffectiveExportWorkerCount(64) == 4, "Conservative bounded auto export count");
+workerConfig.ExportWorkerMode = "manual";
+workerConfig.ExportWorkerCount = 4;
+Assert(workerConfig.EffectiveExportWorkerCount(2) == 4, "Independent export worker choice");
+workerConfig.ExportWorkerCount = 500;
+Assert(workerConfig.EffectiveExportWorkerCount() == 8 && workerConfig.EffectiveWorkerCount() == 16, "Independent bounded pool limits");
 var migration = new SourceEntry { Url = "https://www.dr.dk/drtv", InvalidCount = 1137,
     LastError = "Kataloget kunne ikke verificeres fuldstændigt. Eksisterende titler bevaret. Forældet DR-liste (HTTP 404: Unknown list), side 1. Oprydning er udsat.",
     InvalidDetails = Enumerable.Range(1,1137).Select(n => $"Titel ({n}): Ingen brugbar HLS · DRM-beskyttet HLS · 404/410 på nogle kvaliteter").ToList() };
@@ -45,6 +53,8 @@ Assert(!mixedLegacy.ReclassifyLegacyDrmReport() && mixedLegacy.InvalidCount==1, 
 await WriterTelemetryTests.RunAsync();
 await AtomicWriteTests.RunAsync();
 await SyncControlTests.RunAsync();
+await StreamingTitleTests.RunAsync();
+await ParallelExportTests.RunAsync();
 var root = Path.Combine(Path.GetTempPath(), "tiny-tests-" + Guid.NewGuid());
 Directory.CreateDirectory(root);
 try

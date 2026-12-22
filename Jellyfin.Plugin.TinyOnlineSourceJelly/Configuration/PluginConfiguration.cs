@@ -33,6 +33,18 @@ public class PluginConfiguration : BasePluginConfiguration
         return Math.Clamp(WorkerCount, 1, 16);
     }
 
+    // Disk work is independently configurable. Auto is a conservative
+    // starting point, not a network or storage benchmark.
+    public int ExportWorkerCount { get; set; } = 2;
+    public string ExportWorkerMode { get; set; } = "manual";
+
+    public int EffectiveExportWorkerCount(int? logicalCpus = null)
+    {
+        if (string.Equals(ExportWorkerMode, "auto", StringComparison.OrdinalIgnoreCase))
+            return Math.Clamp((logicalCpus ?? Environment.ProcessorCount) / 4, 1, 4);
+        return Math.Clamp(ExportWorkerCount, 1, 8);
+    }
+
     public string LastCatalogAttemptUtc { get; set; } = "";
 
     public int PartialSyncDelayMinutes { get; set; } = 5;

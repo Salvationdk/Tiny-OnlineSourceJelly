@@ -112,14 +112,26 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
 #TinyOnlineSourceJellyConfigPage .tiny #tsjSaveCats{margin-top:12px}
 @media(max-width:590px){#TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand .mark{display:none} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary{grid-template-columns:repeat(3,minmax(0,1fr))} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .pill{justify-self:end} #TinyOnlineSourceJellyConfigPage .tiny .brand h2{font-size:clamp(15px,4vw,19px)} #TinyOnlineSourceJellyConfigPage .tiny .brand .mark{width:34px;height:34px} #TinyOnlineSourceJellyConfigPage .tiny .srcSummary .brand{min-width:0} #TinyOnlineSourceJellyConfigPage .tiny .box button{white-space:normal}}
 
-#TinyOnlineSourceJellyConfigPage .tiny .waves{transform:translateZ(0);transform-origin:75% 45%}
-#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel[data-work] .waves{animation:tsjWorkWave var(--tsj-wave-duration,3.8s) ease-in-out infinite alternate;will-change:transform,opacity}
-#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel[data-work="writer"] .waves{filter:hue-rotate(25deg)}
-@keyframes tsjWorkWave{0%{transform:translate3d(-5%,8%,0) scale(1.08,.82);opacity:.5} 52%{transform:translate3d(1%,-11%,0) scale(1.08,1.22);opacity:1} 100%{transform:translate3d(7%,4%,0) scale(1.08,.95);opacity:.74}}
+#TinyOnlineSourceJellyConfigPage .tiny .waves{height:176px;width:62%;opacity:.8}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel[data-work] .waves{opacity:1}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjProgressHeader{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,10.5rem);align-items:center;gap:8px}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjProgressHeader h3{margin:0;min-width:0}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjProgressState{text-align:center}
+#TinyOnlineSourceJellyConfigPage .tiny :is(#tsjProgressState,#tsjProgressSource,#tsjProgressPhase,#tsjProgressBatch,#tsjProgressNext,#tsjProgressBarLabel,.stats strong,.tsjWorkerName,.tsjWorkerOperation){display:block;min-width:0;line-height:1.35;min-height:1.35em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#TinyOnlineSourceJellyConfigPage .tiny :is(#tsjProgressTitle,#tsjProgressMessage,#tsjBreakdown,#tsjWorkerSummary,.stats>div>div,.tsjWorkerTitle,.tsjWorkerLast){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.3;height:2.6em;overflow:hidden;overflow-wrap:anywhere}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjWorkerList .tsjWorkerCard{box-sizing:border-box;height:111px;padding:8px 10px}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjWorkerName{margin-bottom:3px}
+#TinyOnlineSourceJellyConfigPage .tiny .tsjWorkerTitle,#TinyOnlineSourceJellyConfigPage .tiny .tsjWorkerLast{margin-top:2px}
+#TinyOnlineSourceJellyConfigPage .tiny #tsjSyncControlStatus{display:block;flex:1 1 11rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35;min-height:1.35em}
+@media(max-width:590px){
+    #TinyOnlineSourceJellyConfigPage .tiny .tsjProgressHeader{grid-template-columns:minmax(0,1fr) minmax(0,8.5rem)}
+    #TinyOnlineSourceJellyConfigPage .tiny .tsjProgressHeader h3{font-size:clamp(13px,3.8vw,16px)}
+    #TinyOnlineSourceJellyConfigPage .tiny .waves{width:85%;height:160px}
+    #TinyOnlineSourceJellyConfigPage .tiny #tsjSyncControlStatus{flex-basis:100%}
+}
 #TinyOnlineSourceJellyConfigPage .tiny #tsjMotionPreference{display:none;margin:8px 0;color:var(--gray);font-size:12px}
 #TinyOnlineSourceJellyConfigPage .tiny #tsjMotionToggle{font-size:12px;min-height:28px;padding:4px 8px;margin-left:6px}
 @media(prefers-reduced-motion:reduce){
-    #TinyOnlineSourceJellyConfigPage .tiny #tsjProgressPanel:not([data-motion="on"])[data-work] .waves{animation:none}
     #TinyOnlineSourceJellyConfigPage .tiny #tsjMotionPreference{display:block}
 }
 #TinyOnlineSourceJellyConfigPage .tiny .tsjDashboardGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:10px;margin:14px 0}
@@ -143,9 +155,15 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
 <div class="btns"><button type="button" id="tsjRefreshBtn" aria-label="Opdater status" title="Opdater status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 0 1 16-5l2 3m0-6v6h-6M21 13a9 9 0 0 1-16 5l-2-3m0 6v-6h6"/></svg></button><button type="button" class="primary" id="tsjSyncAllBtn"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 3l15 9-15 9z"/></svg> Synkroniser alle</button></div></header>
 <nav aria-label="Pluginmenu"><button type="button" data-tab="0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overblik</button><button type="button" data-tab="1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v16M8 4v16M13 4v16M17 5l4 14"/></svg>Bibliotek</button><button type="button" data-tab="2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h7l2 3h9v13H3z"/></svg>Kategorier</button><button type="button" data-tab="3"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"/></svg>Indstillinger</button></nav>
 <div id="tsjStatus" style="display:none; padding:10px 14px; border-radius:6px; margin-bottom:16px; background:rgba(255,255,255,0.08);"></div>
-<div data-view="0"><section id="tsjProgressPanel"  aria-label="Synkroniseringsstatus"><svg class="waves" viewBox="0 0 600 166" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="tsjwave"><stop stop-color="#55d6ff" stop-opacity="0"/><stop offset=".46" stop-color="#5adaff"/><stop offset="1" stop-color="#a383ff"/></linearGradient></defs><path d="M0 76 C180 190 205 -54 344 55 S485 160 620 15" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 78 C180 184 205 -46 344 57 S485 154 620 19" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 80 C180 178 205 -38 344 59 S485 148 620 23" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 82 C180 172 205 -30 344 61 S485 142 620 27" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 84 C180 166 205 -22 344 63 S485 136 620 31" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 86 C180 160 205 -14 344 65 S485 130 620 35" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 88 C180 154 205 -6 344 67 S485 124 620 39" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 90 C180 148 205 2 344 69 S485 118 620 43" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 92 C180 142 205 10 344 71 S485 112 620 47" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 94 C180 136 205 18 344 73 S485 106 620 51" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 96 C180 130 205 26 344 75 S485 100 620 55" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 98 C180 124 205 34 344 77 S485 94 620 59" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 100 C180 118 205 42 344 79 S485 88 620 63" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 102 C180 112 205 50 344 81 S485 82 620 67" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 104 C180 106 205 58 344 83 S485 76 620 71" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 106 C180 100 205 66 344 85 S485 70 620 75" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 108 C180 94 205 74 344 87 S485 64 620 79" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 110 C180 88 205 82 344 89 S485 58 620 83" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 112 C180 82 205 90 344 91 S485 52 620 87" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 114 C180 76 205 98 344 93 S485 46 620 91" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 116 C180 70 205 106 344 95 S485 40 620 95" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 118 C180 64 205 114 344 97 S485 34 620 99" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 120 C180 58 205 122 344 99 S485 28 620 103" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 122 C180 52 205 130 344 101 S485 22 620 107" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 124 C180 46 205 138 344 103 S485 16 620 111" fill="none" stroke="url(#tsjwave)" opacity=".42"/><path d="M0 126 C180 40 205 146 344 105 S485 10 620 115" fill="none" stroke="url(#tsjwave)" opacity=".42"/></svg>
-                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
-                        <h3 style="margin:0;">Synkroniseringsstatus</h3>
+<div data-view="0"><section id="tsjProgressPanel"  aria-label="Synkroniseringsstatus"><svg class="waves" viewBox="0 0 600 166" preserveAspectRatio="none" aria-hidden="true">
+                        <defs><linearGradient id="tsjWaveMaskGradient"><stop stop-color="#fff" stop-opacity="0"/><stop offset=".32" stop-color="#fff" stop-opacity=".85"/><stop offset="1" stop-color="#fff"/></linearGradient><mask id="tsjWaveMask"><rect width="600" height="166" fill="url(#tsjWaveMaskGradient)"/></mask></defs>
+                        <g mask="url(#tsjWaveMask)" fill="none" stroke-width="1.25">
+                            <g id="tsjReadWave" stroke="#61ddff" opacity=".23"><path d="M0 64 Q140 118 300 69 T600 62"/><path d="M0 69 Q140 121 300 73 T600 67"/><path d="M0 74 Q140 124 300 77 T600 72"/></g>
+                            <g id="tsjExportWave" stroke="#b09bff" opacity=".23"><path d="M0 112 Q180 43 320 101 T600 89"/><path d="M0 117 Q180 49 320 105 T600 94"/><path d="M0 122 Q180 55 320 109 T600 99"/></g>
+                        </g>
+                    </svg>
+                    <div class="tsjProgressHeader">
+                        <h3>Synkroniseringsstatus</h3>
                         <strong id="tsjProgressState" style="color:#00a4dc;" role="status">Klar</strong>
                     </div>
                     <div id="tsjSyncControls" hidden aria-label="Styr synkronisering">
@@ -320,7 +338,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     </div>
 
                     <div class="inputContainer">
-                        <label class="inputLabel" for="tsjWorkerMode">Synkroniseringsprofil</label>
+                        <label class="inputLabel" for="tsjWorkerMode">Titelworkers · stream og metadata</label>
                         <select id="tsjWorkerMode" is="emby-select">
                             <option value="manual">Manuelt antal workers</option>
                             <option value="auto">Automatisk · forsigtigt valg efter serverens CPU</option>
@@ -338,6 +356,23 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                             </select>
                         </div>
                         <div class="fieldDescription">Arbejdet kører på Jellyfin-serveren. Start på 1–2 ved svag forbindelse, langsom disk eller HTTP 429. Prøv at hæve antallet gradvist. Selv ved lav CPU kan DR, internet eller disk sætte grænsen, og for mange samtidige kald kan give HTTP 429. Auto måler ikke internethastigheden.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel" for="tsjExportWorkerMode">Eksportworkers · filer til Jellyfin</label>
+                        <select id="tsjExportWorkerMode" is="emby-select">
+                            <option value="manual">Manuelt antal workers</option>
+                            <option value="auto">Automatisk · forsigtigt valg efter serverens CPU</option>
+                        </select>
+                        <div id="tsjManualExportWorkers">
+                            <label class="inputLabel" for="tsjExportWorkers">Parallelle eksporter</label>
+                            <select id="tsjExportWorkers" is="emby-select">
+                                <option value="1">1 · Stille</option><option value="2">2 · Balanceret</option>
+                                <option value="3">3</option><option value="4">4 · Hurtig</option>
+                                <option value="5">5</option><option value="6">6</option>
+                                <option value="7">7</option><option value="8">8 · Maksimal</option>
+                            </select>
+                        </div>
+                        <div class="fieldDescription">Eksporten tager fat på titler, så snart de er klar, mens titelworkers fortsætter med stream og metadata. På en langsom disk kan 1–2 eksportworkers være hurtigere end flere.</div>
                     </div>
                     <div class="inputContainer">
                         <label class="inputLabel" for="tsjPartialDelayMin">Ventetid ved midlertidig fejl uden angivet ventetid (minutter)</label>
@@ -440,9 +475,12 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                 let pollTimer = null;
                 let lastCompletedKey = "";
                 let waveStopTimer = null;
+                let waveFrame = null, waveTick = 0, waveModel = null;
+                const wavePhases = [0, 0];
+                const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
                 let workerKey = "";
                 let workerLast = [];
-                let writerLast = "";
+                let writerLast = [];
                 let controlSnapshot = null;
                 let controlSending = false;
                 let controlAwaiting = "";
@@ -537,26 +575,91 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         .forEach(button => { button.disabled = disabled; });
                 }
 
-                function stopWave() {
-                    clearTimeout(waveStopTimer);
-                    el("tsjProgressPanel").removeAttribute("data-work");
+                function stopWaveFrame() {
+                    if (waveFrame !== null) cancelAnimationFrame(waveFrame);
+                    waveFrame = null;
+                    waveTick = 0;
                 }
 
-                function renderWave(running, waiting, active, writing, queue, scan) {
-                    const panel = el("tsjProgressPanel");
-                    if (!running || waiting || (!active && !writing && scan === null)) {
+                function stopWave() {
+                    clearTimeout(waveStopTimer);
+                    stopWaveFrame();
+                    waveModel = null;
+                    el("tsjProgressPanel").removeAttribute("data-work");
+                    ["tsjReadWave","tsjExportWave"].forEach(id => el(id).setAttribute("opacity", ".23"));
+                }
+
+                // Both paths are generated from live task types and parallelism. No progress is inferred between samples.
+                function waveActions(activities) {
+                    const values = activities.filter(isActiveTask);
+                    let frequency = 0, energy = 0;
+                    for (const activity of values) {
+                        const stage = activity.split(" · ", 1)[0].toLowerCase();
+                        const work = /billed|cover|logo|undertekst/.test(stage) ? [2.4,1.25] :
+                            /skriv|gem|fil|eksport/.test(stage) ? [1.9,1.6] :
+                            /metadata|beskrivelse|person|sæson|episode/.test(stage) ? [1.25,1.15] :
+                            /stream|link|kontrol/.test(stage) ? [2.0,.95] : [1.15,1];
+                        frequency += work[0];
+                        energy += work[1];
+                    }
+                    const count = values.length;
+                    return {count, speed: count ? frequency/count + Math.min(count,16)*.14 : 0,
+                        energy: count ? 10 + Math.min(count,16)*1.5 + 6*energy/count : 5,
+                        harmonic: count ? frequency/count*1.6 : 1};
+                }
+
+                function paintWave(now) {
+                    waveFrame = null;
+                    if (!waveModel || !motionEnabled()) return;
+                    const dt = waveTick ? Math.min((now-waveTick)/1000,.1) : 0;
+                    waveTick = now;
+                    waveModel.forEach(({count,speed,energy,harmonic}, row) => {
+                        wavePhases[row] += dt * speed * (row === 0 ? 1 : -1);
+                        const group = el(row === 0 ? "tsjReadWave" : "tsjExportWave");
+                        group.setAttribute("opacity", count ? ".85" : ".23");
+                        Array.from(group.children).forEach((path, line) => {
+                            let d = "";
+                            for (let x=0;x<=600;x+=20) {
+                                const ratio = x/600;
+                                const t = ratio*8 + wavePhases[row] + line*.23 + row*2;
+                                const y = 62 + row*34 + (line-1)*7 + (Math.sin(t) + .27*Math.sin(harmonic*ratio*3.2-wavePhases[row]*.8))*energy;
+                                d += (x ? " L" : "M") + x + " " + y.toFixed(1);
+                            }
+                            path.setAttribute("d", d);
+                        });
+                    });
+                    waveFrame = requestAnimationFrame(paintWave);
+                }
+
+                function motionEnabled() {
+                    return !reduceMotion.matches || el("tsjProgressPanel").dataset.motion === "on";
+                }
+
+                function updateWaveMotion() {
+                    if (!motionEnabled()) stopWaveFrame();
+                    else if (waveModel && waveFrame === null) waveFrame = requestAnimationFrame(paintWave);
+                }
+
+                function renderWave(running, waiting, workers, writers, scan) {
+                    const readers = waveActions(workers);
+                    const exports = waveActions(writers);
+                    if (!running || waiting || (!readers.count && !exports.count && scan === null)) {
                         stopWave();
                         return;
                     }
                     clearTimeout(waveStopTimer);
-                    const work = writing ? "writer" : "readers";
-                    if (panel.dataset.work !== work) panel.dataset.work = work;
-                    const rate = Math.min(3.35, .9 + active * .14 + (writing ? .26 : 0) + Math.min(8, queue) * .035);
-                    const animation = panel.querySelector(".waves").getAnimations?.().find(a => a.animationName === "tsjWorkWave");
-                    if (animation && typeof animation.updatePlaybackRate === "function") {
-                        if (Math.abs(animation.playbackRate - rate) > .02) animation.updatePlaybackRate(rate);
-                    } else panel.style.setProperty("--tsj-wave-duration", (3.8 / rate).toFixed(2) + "s");
+                    el("tsjProgressPanel").dataset.work = exports.count ? "writer" : "readers";
+                    waveModel = [!readers.count && !exports.count && scan !== null ? waveActions(["Biblioteksskanning"]) : readers, exports];
+                    updateWaveMotion();
                     waveStopTimer = setTimeout(stopWave, 5500);
+                }
+
+                function setFixedText(id, value) {
+                    const target = el(id);
+                    const full = String(value ?? "");
+                    target.textContent = full;
+                    if (full) target.title = full;
+                    else target.removeAttribute("title");
                 }
 
                 const controlButtons = {pause:"tsjPauseBtn", resume:"tsjResumeBtn", stop:"tsjStopBtn"};
@@ -629,44 +732,54 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     }
                 }
 
-                function renderWorkers(key, workers, latest, writer, lastWriter, limit, queue, running, paused) {
-                    if (key !== workerKey) { workerKey = key; workerLast = []; writerLast = ""; }
-                    const count = workers.filter(Boolean).length;
+                function isActiveTask(activity) {
+                    return Boolean(activity) && !/^(?:venter|ledig|på pause)(?:\s|$)/i.test(activity.trim());
+                }
+
+                function renderWorkers(key, workers, latest, writers, writerLatest, writerTitles, limit, exportLimit, queue, exported, running, paused) {
+                    if (key !== workerKey) { workerKey = key; workerLast = []; writerLast = []; }
                     const terminal = !running || paused;
-                    const slots = Math.min(16, Math.max(workers.length, latest.length, running ? (limit || workerLast.length) : workerLast.length));
-                    for (let i=0;i<slots;i++) {
-                        if (latest[i]) workerLast[i] = latest[i];
-                        if (workers[i]) workerLast[i] = workers[i];
-                    }
-                    const writerBusy = !!writer && writer !== "Venter på titler" && !terminal;
-                    if (lastWriter && lastWriter !== "Venter på titler") writerLast = lastWriter;
-                    if (writerBusy) writerLast = writer;
-                    const show = !!slots || !!writer || !!writerLast;
+                    const build = (activities, lastEvents, titles, retained, capacity, writer) => {
+                        const slots = Math.min(writer ? 8 : 16, capacity || Math.max(activities.length, lastEvents.length,
+                            titles.length, retained.length));
+                        return Array.from({length:slots},(_,i) => {
+                            const activity = activities[i] || "";
+                            const last = lastEvents[i] || "";
+                            if (isActiveTask(last)) retained[i] = last;
+                            else if (isActiveTask(activity)) retained[i] = activity;
+                            return [writer ? "Eksportworker " + (i+1) : "Titelworker " + (i+1),
+                                terminal ? "" : activity, retained[i] || "", writer, terminal ? "" : (titles[i] || "")];
+                        });
+                    };
+                    const readers = build(workers, latest, [], workerLast, limit, false);
+                    const exports = build(writers, writerLatest, writerTitles, writerLast, exportLimit, true);
+                    const entries = [...readers, ...exports];
+                    const show = entries.length > 0;
                     const panel = el("tsjWorkerPanel");
                     panel.hidden = !show && el("tsjWriterHistory").hidden;
                     const list = el("tsjWorkerList");
                     list.hidden = !show;
-                    el("tsjWorkerSummary").textContent = terminal ? "Workers · seneste arbejde" :
-                        "Titelworkers " + count + "/" + (limit || slots) + " · Venter på eksport " + fmt(queue);
+                    el("tsjWorkerSummary").textContent =
+                        (terminal ? "Workers · seneste arbejde" : "Titelworkers " + workers.filter(isActiveTask).length + "/" + (limit || readers.length) +
+                        " · Eksportworkers " + writers.filter(isActiveTask).length + "/" + (exportLimit || exports.length)) +
+                        " · Ikke færdige i eksporten " + fmt(queue) + " · Eksporteret " + fmt(exported);
                     if (!show) return;
-                    const entries = Array.from({length:slots},(_,i) =>
-                        ["Worker " + (i+1), terminal ? "" : (workers[i] || ""), workerLast[i], false]);
-                    entries.push(["Eksportworker", terminal ? "" : writer, writerLast, true]);
                     const hash = JSON.stringify([entries, terminal, paused]);
                     if (list.dataset.workers === hash) return;
                     list.dataset.workers = hash;
-                    list.replaceChildren(...entries.map(([name, activity, last, isWriter]) => {
+                    let firstWriter = true;
+                    list.replaceChildren(...entries.map(([name, activity, last, isWriter, title]) => {
                         const item = document.createElement("article");
                         item.className = "tsjWorkerCard" + (isWriter ? " writerJob" : "") +
-                            ((isWriter ? writerBusy : !!activity) ? " activeJob" : "");
-                        if (isWriter) item.id = "tsjWriterStatus";
-                        const span = (cls,text) => {const e=document.createElement("span");e.className=cls;e.textContent=text;item.append(e);};
+                            (isActiveTask(activity) ? " activeJob" : "");
+                        if (isWriter && firstWriter) { item.id = "tsjWriterStatus"; firstWriter = false; }
+                        const span = (cls,text) => {const e=document.createElement("span");e.className=cls;e.textContent=text;if(text)e.title=text;item.append(e);};
                         span("tsjWorkerName",name);
                         const split = activity.indexOf(" · ");
                         span("tsjWorkerOperation", activity ? (split >= 0 ? activity.slice(0,split) : activity) :
                             paused ? "På pause" : running ? (isWriter ? "Venter på titler" : "Ledig") : "Afsluttet");
-                        if (split >= 0) span("tsjWorkerTitle", activity.slice(split+3));
-                        if (last && last !== activity) span("tsjWorkerLast", "Senest: " + last);
+                        span("tsjWorkerTitle",title || (split >= 0 ? activity.slice(split+3) : ""));
+                        span("tsjWorkerLast", last && last !== activity ? "Senest: " + last : "");
                         return item;
                     }));
                 }
@@ -739,15 +852,19 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                 function renderProgress(snapshot) {
                     const get = (key, fallback = "") => prop(snapshot, key, fallback);
                     const running = !!get("IsRunning", false);
-                    const rawWorkers = get("Workers", []);
-                    const rawLast = get("WorkerLastActivities",[]);
-                    const workers = Array.isArray(rawWorkers) ? rawWorkers.map(v => String(v || "")) : [];
-                    const latest = Array.isArray(rawLast) ? rawLast.map(v => String(v || "")) : [];
-                    const writer = String(get("WriterActivity", "") || "");
-                    const lastWriter = String(get("WriterLastActivity", "") || "");
-                    const workerCount = workers.filter(Boolean).length;
+                    const strings = value => Array.isArray(value) ? value.map(v => String(v || "")) : [];
+                    const workers = strings(get("Workers", []));
+                    const latest = strings(get("WorkerLastActivities", []));
+                    const modernExport = Array.isArray(get("ExportWorkers", null)) || number(get("ExportWorkerLimit")) > 0;
+                    const legacyWriter = String(get("WriterActivity") || "");
+                    const legacyLast = String(get("WriterLastActivity") || "");
+                    const writers = modernExport ? strings(get("ExportWorkers", [])) : (legacyWriter || legacyLast || running ? [legacyWriter] : []);
+                    const writerLatest = modernExport ? strings(get("ExportWorkerLastActivities", [])) : (legacyLast ? [legacyLast] : []);
+                    const writerTitles = strings(get("ExportWorkerTitles", []));
                     const limit = number(get("WorkerLimit")) || workers.length;
+                    const exportLimit = number(get("ExportWorkerLimit")) || writers.length;
                     const queue = number(get("QueuedFiles"));
+                    const exported = number(get("ExportedItems"));
                     const completed = !!get("HasCompleted", false);
                     const waiting = !!get("PartialSyncScheduled", false);
                     const paused = !!get("IsPaused", false);
@@ -767,24 +884,24 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     renderRecent(el("tsjWriterHistory"), el("tsjWriterHistorySummary"), el("tsjWriterHistoryList"),
                         writerEvents, "Eksporttrin (UTC)", false);
                     const scan = get("LibraryScanPercent", null);
-                    renderWave(running, waiting || paused || stopped, workerCount, !!writer && writer !== "Venter på titler", queue, scan);
+                    renderWave(running, waiting || paused || stopped, workers, writers, scan);
                     const source = get("CurrentSourceName");
                     renderWorkers(get("StartedUtc") + "|" + get("CurrentSourceIndex") + "|" + source,
-                        workers, latest, writer, lastWriter, limit, queue, running, paused);
+                        workers, latest, writers, writerLatest, writerTitles, limit, exportLimit, queue, exported, running, paused);
                     el("tsjCatalogWarning").hidden = !warning;
                     el("tsjCatalogWarning").textContent = warning ? "Katalogbemærkning: " + warning : "";
                     el("tsjCharts").hidden = !running && !completed && !waiting && !paused && !stopped;
-                    if (!running && !completed && !waiting && !paused && !stopRequested && !stopped && !syncStarting) { setSyncBusy(false); el("tsjProgressState").textContent = "Klar"; el("tsjProgressPhase").textContent = "Ingen aktiv synkronisering"; return; }
+                    if (!running && !completed && !waiting && !paused && !stopRequested && !stopped && !syncStarting) { setSyncBusy(false); setFixedText("tsjProgressState", "Klar"); setFixedText("tsjProgressPhase", "Ingen aktiv synkronisering"); return; }
                     el("tsjProgressPanel").style.display = "block";
                     const state = stopped ? "Stoppet" : stopRequested ? "Stop anmodet" : paused ? "På pause" :
                         pauseRequested ? "Pause anmodet" : running ? "Kører" : waiting ? "Venter på næste batch" :
                         !ok ? "Afsluttet med fejl" : completed ? (hasWarnings ? "Færdig med bemærkning" : "Færdig") : "Starter";
-                    el("tsjProgressState").textContent = state;
+                    setFixedText("tsjProgressState", state);
                     el("tsjProgressState").style.color = stopped || stopRequested || paused || pauseRequested || waiting || (ok && hasWarnings)
                         ? "#ffb74d" : running ? "#00a4dc" : ok ? "#81c784" : "#ff8a80";
-                    el("tsjProgressSource").textContent = source ? "Kilde " + fmt(get("CurrentSourceIndex")) + "/" + fmt(get("TotalSources")) + ": " + source : "";
-                    el("tsjProgressPhase").textContent = get("Phase");
-                    el("tsjProgressTitle").textContent = get("CurrentItemTitle");
+                    setFixedText("tsjProgressSource", source ? "Kilde " + fmt(get("CurrentSourceIndex")) + "/" + fmt(get("TotalSources")) + ": " + source : "");
+                    setFixedText("tsjProgressPhase", get("Phase"));
+                    setFixedText("tsjProgressTitle", get("CurrentItemTitle"));
                     el("tsjProgressFound").textContent = fmt(get("CatalogFound"));
                     el("tsjProgressChecked").textContent = fmt(get("CatalogProcessed"));
                     el("tsjProgressValid").textContent = fmt(get("CatalogValid"));
@@ -798,7 +915,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     el("tsjProgressInvalid").textContent = fmt(failed);
                     el("tsjProgressDrm").textContent = fmt(drm);
                     el("tsjProgressUnavailable").textContent = fmt(missing);
-                    el("tsjBreakdown").textContent = bySource ? "Aktuel kilde · " + fmt(filtered) + " kategorifravalg · " + fmt(unknown) + " uafklarede fra tidligere kørsel. DRM og manglende link tælles ikke som tekniske fejl." : "";
+                    setFixedText("tsjBreakdown", bySource ? "Aktuel kilde · " + fmt(filtered) + " kategorifravalg · " + fmt(unknown) + " uafklarede fra tidligere kørsel. DRM og manglende link tælles ikke som tekniske fejl." : "");
                     el("tsjProgressAdded").textContent = fmt(get("TotalAdded"));
                     el("tsjProgressRemoved").textContent = fmt(get("TotalRemoved"));
                     const found = number(get("CatalogFound"));
@@ -817,7 +934,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     if (cpu !== null && Number.isFinite(Number(cpu))) metrics.push("Jellyfin CPU: " + Number(cpu).toLocaleString("da-DK",{maximumFractionDigits:1}) + " % af serverens tildelte CPU-kapacitet");
                     if (memory) metrics.push("Jellyfin RAM: " + fmt(memory) + " MB");
                     el("tsjServerMetrics").textContent = metrics.join(" · ") || "Afventer servermålinger.";
-                    el("tsjServerWorkers").textContent = limit ? "Titelworkers: " + fmt(limit) + " · Eksportkø: " + fmt(queue) : "";
+                    el("tsjServerWorkers").textContent = limit ? "Titelworkers: " + fmt(limit) + " · Eksportworkers: " + fmt(exportLimit) : "";
                     let percent = null;
                     let label = "Kontrol af katalog";
                     if (running && scan !== null) {
@@ -835,13 +952,13 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         percent = Math.min(100, Math.max(0, percent));
                         el("tsjProgressBar").value = percent;
                         el("tsjProgressPercent").textContent = Math.floor(percent) + " %";
-                        el("tsjProgressBarLabel").textContent = label;
+                        setFixedText("tsjProgressBarLabel", label);
                     }
                     el("tsjQuality").textContent = get("Quality") ? "Seneste valgte variant · " + get("Quality") : "";
-                    el("tsjProgressBatch").textContent = exporting ? "Eksporteret " + fmt(get("ExportedItems")) + " af " + fmt(get("ExportTotal")) + " titler i denne batch." :
-                        (batchTotal > 0 ? "Batch: titel " + fmt(get("CurrentItemIndex")) + " · " : "") + "Skrevet i denne batch: " + fmt(get("ExportedItems"));
-                    el("tsjProgressMessage").textContent = get("Message");
-                    el("tsjProgressNext").textContent = waiting && get("NextPartialSyncUtc") ? "Næste automatiske batch: " + get("NextPartialSyncUtc") : "";
+                    setFixedText("tsjProgressBatch", exporting ? "Eksporteret " + fmt(get("ExportedItems")) + " af " + fmt(get("ExportTotal")) + " titler i denne batch." :
+                        (batchTotal > 0 ? "Batch: titel " + fmt(get("CurrentItemIndex")) + " · " : "") + "Skrevet i denne batch: " + fmt(get("ExportedItems")));
+                    setFixedText("tsjProgressMessage", get("Message"));
+                    setFixedText("tsjProgressNext", waiting && get("NextPartialSyncUtc") ? "Næste automatiske batch: " + get("NextPartialSyncUtc") : "");
                     renderRecent(el("tsjProgressErrors"), el("tsjProgressErrorSummary"), el("tsjProgressErrorList"),
                         get("RecentErrors", []), "Tekniske hændelser", !running);
                     renderRecent(el("tsjProgressSkipped"), el("tsjProgressSkippedSummary"), el("tsjProgressSkippedList"),
@@ -1024,6 +1141,8 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     currentConfig.AutoResumePartialSync = page.querySelector("#tsjAutoPartialSync").checked;
                     currentConfig.WorkerMode = el("tsjWorkerMode").value === "auto" ? "auto" : "manual";
                     currentConfig.WorkerCount = Math.max(1, Math.min(16, parseInt(el("tsjWorkers").value, 10) || 2));
+                    currentConfig.ExportWorkerMode = el("tsjExportWorkerMode").value === "auto" ? "auto" : "manual";
+                    currentConfig.ExportWorkerCount = Math.max(1, Math.min(8, parseInt(el("tsjExportWorkers").value, 10) || 2));
                     currentConfig.PartialSyncDelayMinutes = Math.max(1, Math.min(120, parseInt(page.querySelector("#tsjPartialDelayMin").value, 10) || 5)); currentConfig.PartialSyncBatchSize = Math.max(0, Math.min(500, parseInt(el("tsjPartialBatchSize").value, 10) || 0));
                     currentConfig.CatalogIntervalHours = Math.max(0, Math.min(8760, parseInt(el("tsjHours").value, 10) || 0));
                     for (const key of ["ExtendedMetadata","IncludePeople","DownloadCovers","DownloadBackgrounds","DownloadExtras","UpdateNfo","PreserveFields"]) currentConfig[key] = el("tsj"+key).checked;
@@ -1080,6 +1199,9 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         el("tsjWorkerMode").value = prop(currentConfig,"WorkerMode","manual") === "auto" ? "auto" : "manual";
                         el("tsjWorkers").value = String(Math.max(1, Math.min(16, parseInt(prop(currentConfig,"WorkerCount",2), 10) || 2)));
                         el("tsjManualWorkers").hidden = el("tsjWorkerMode").value === "auto";
+                        el("tsjExportWorkerMode").value = prop(currentConfig,"ExportWorkerMode","manual") === "auto" ? "auto" : "manual";
+                        el("tsjExportWorkers").value = String(Math.max(1, Math.min(8, parseInt(prop(currentConfig,"ExportWorkerCount",2), 10) || 2)));
+                        el("tsjManualExportWorkers").hidden = el("tsjExportWorkerMode").value === "auto";
                         page.querySelector("#tsjPartialDelayMin").value = currentConfig.PartialSyncDelayMinutes || 5; page.querySelector("#tsjPartialBatchSize").value = currentConfig.PartialSyncBatchSize ?? 120;
                         for (const key of ["ExtendedMetadata","IncludePeople","DownloadCovers","DownloadBackgrounds","DownloadExtras","UpdateNfo","PreserveFields"]) el("tsj"+key).checked = currentConfig[key] !== false;
                         el("tsjBest").checked = currentConfig.PreferBestHls !== false;
@@ -1130,17 +1252,17 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     controlNotice = "";
                     controlError = false;
                     renderSyncControls();
-                    workerKey = ""; workerLast = []; writerLast = "";
+                    workerKey = ""; workerLast = []; writerLast = [];
                     setSyncBusy(true);
                     el("tsjProgressPanel").style.display = "block";
-                    el("tsjProgressState").textContent = "Starter";
+                    setFixedText("tsjProgressState", "Starter");
                     el("tsjProgressState").style.color = "#00a4dc";
-                    el("tsjProgressPhase").textContent = "Starter synkronisering...";
-                    el("tsjProgressTitle").textContent = "";
-                    el("tsjProgressMessage").textContent = "";
-                    el("tsjProgressNext").textContent = "";
-                    el("tsjProgressBatch").textContent = "";
-                    el("tsjBreakdown").textContent = "";
+                    setFixedText("tsjProgressPhase", "Starter synkronisering...");
+                    setFixedText("tsjProgressTitle", "");
+                    setFixedText("tsjProgressMessage", "");
+                    setFixedText("tsjProgressNext", "");
+                    setFixedText("tsjProgressBatch", "");
+                    setFixedText("tsjBreakdown", "");
                     el("tsjProgressBarWrap").style.display = "none";
                     el("tsjProgressErrors").hidden = true;
                     el("tsjProgressSkipped").hidden = true;
@@ -1178,7 +1300,9 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         if (enabled) panel.dataset.motion = "on";
                         else panel.removeAttribute("data-motion");
                         el("tsjMotionToggle").setAttribute("aria-pressed", String(enabled));
+                        updateWaveMotion();
                     });
+                    reduceMotion.addEventListener("change", updateWaveMotion);
                     function view(tab) {
                         page.querySelectorAll("[data-view]").forEach(v => v.hidden = v.dataset.view !== tab);
                         page.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === tab)));
@@ -1351,6 +1475,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     });
 
                     el("tsjWorkerMode").addEventListener("change", () => { el("tsjManualWorkers").hidden = el("tsjWorkerMode").value === "auto"; });
+                    el("tsjExportWorkerMode").addEventListener("change", () => { el("tsjManualExportWorkers").hidden = el("tsjExportWorkerMode").value === "auto"; });
                     el("tsjCancelEdit").addEventListener("click", () => openEditor(null));
                     page.querySelector("#tsjSourcesList").addEventListener("click", function (e) {
                         const logBtn = e.target.closest(".tsj-err-export");

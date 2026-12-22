@@ -34,6 +34,10 @@ public class SyncProgressSnapshot
 {
     public string[] Workers { get; set; } = Array.Empty<string>();
     public string[] WorkerLastActivities { get; set; } = Array.Empty<string>();
+    public int ExportWorkerLimit { get; set; }
+    public string[] ExportWorkers { get; set; } = Array.Empty<string>();
+    public string[] ExportWorkerTitles { get; set; } = Array.Empty<string>();
+    public string[] ExportWorkerLastActivities { get; set; } = Array.Empty<string>();
     public int QueuedFiles { get; set; }
     public string WriterActivity { get; set; } = "";
     public string WriterItemTitle { get; set; } = "";
@@ -271,6 +275,10 @@ public static partial class SyncService
                 Workers = CurrentProgress.Workers.ToArray(),
                 WorkerLastActivities = CurrentProgress.WorkerLastActivities.ToArray(),
                 WorkerLimit = CurrentProgress.WorkerLimit > 0 ? CurrentProgress.WorkerLimit : Plugin.Instance?.Configuration.EffectiveWorkerCount() ?? 2,
+                ExportWorkerLimit = CurrentProgress.ExportWorkerLimit > 0 ? CurrentProgress.ExportWorkerLimit : Plugin.Instance?.Configuration.EffectiveExportWorkerCount() ?? 2,
+                ExportWorkers = CurrentProgress.ExportWorkers.ToArray(),
+                ExportWorkerTitles = CurrentProgress.ExportWorkerTitles.ToArray(),
+                ExportWorkerLastActivities = CurrentProgress.ExportWorkerLastActivities.ToArray(),
                 WriterActivity = CurrentProgress.WriterActivity,
                 WriterItemTitle = CurrentProgress.WriterItemTitle,
                 WriterLastActivity = CurrentProgress.WriterLastActivity,
@@ -370,6 +378,45 @@ public static partial class SyncService
         }
     }
 
+    private static void ReportExportWorker(int slot, string title, string activity)
+    {
+        lock (ProgressLock)
+        {
+            var p = CurrentProgress;
+            if (slot < 0 || slot >= p.ExportWorkers.Length) return;
+            p.ExportWorkers[slot] = BriefActivity(activity);
+            p.ExportWorkerTitles[slot] = BriefActivity(title);
+            // Maintain a truthful representative for older cached frontends.
+            var representative = Array.FindIndex(p.ExportWorkers, value => !string.IsNullOrWhiteSpace(value)
+                && !value.StartsWith("Venter", StringComparison.OrdinalIgnoreCase));
+            p.WriterActivity = representative >= 0 ? p.ExportWorkers[representative] : "";
+            p.WriterItemTitle = representative >= 0 ? p.ExportWorkerTitles[representative] : "";
+            if (!string.IsNullOrWhiteSpace(activity) && !activity.StartsWith("Venter", StringComparison.OrdinalIgnoreCase))
+            {
+                var described = BriefActivity(activity + (string.IsNullOrWhiteSpace(title) ? "" : " · " + title));
+                p.ExportWorkerLastActivities[slot] = described;
+                p.WriterLastActivity = described;
+                p.WriterEvents.Add($"{DateTime.UtcNow:HH:mm:ss} · E{slot + 1} · {described}");
+                if (p.WriterEvents.Count > 8) p.WriterEvents.RemoveAt(0);
+            }
+        }
+    }
+
+    private static void InitializeExportWorkers(SyncProgressSnapshot p, int count)
+    {
+        p.ExportWorkerLimit = count;
+        p.ExportWorkers = Enumerable.Repeat(string.Empty, count).ToArray();
+        p.ExportWorkerTitles = Enumerable.Repeat(string.Empty, count).ToArray();
+        p.ExportWorkerLastActivities = Enumerable.Repeat(string.Empty, count).ToArray();
+    }
+
+    private static void ClearExportWorkers(SyncProgressSnapshot p)
+    {
+        Array.Fill(p.ExportWorkers, string.Empty);
+        Array.Fill(p.ExportWorkerTitles, string.Empty);
+        p.WriterActivity = "";
+    }
+
     private static void ReportWriter(string activity)
     {
         lock (ProgressLock)
@@ -377,6 +424,9 @@ public static partial class SyncService
             var isTitleStep = activity.StartsWith("Skriver ", StringComparison.Ordinal)
                 || activity.StartsWith("Henter ", StringComparison.Ordinal)
                 || (activity.StartsWith("Gemmer ", StringComparison.Ordinal) && activity != "Gemmer eksportregister");
+            // The slot callback is authoritative. Legacy aggregated writer status
+            // cannot associate a global title with parallel export operations.
+            if (CurrentProgress.ExportWorkers.Length > 0) return;
             var described = isTitleStep && !string.IsNullOrWhiteSpace(CurrentProgress.WriterItemTitle)
                 ? BriefActivity(activity + " · " + CurrentProgress.WriterItemTitle) : activity;
             if (CurrentProgress.WriterActivity == described) return;
@@ -752,6 +802,7 @@ public static partial class SyncService
             for (var sIdx = 0; sIdx < targets.Count; sIdx++)
             {
                 var source = targets[sIdx];
+                var exportParallelism = config.EffectiveExportWorkerCount();
                 var previousBatch = continuingBatch;
                 continuingBatch = false;
                 cancellationToken.ThrowIfCancellationRequested();
@@ -781,6 +832,7 @@ public static partial class SyncService
                     p.CatalogDrm = p.CatalogUnavailable = p.CatalogMissingLink = 0;
                     p.CatalogWarning = "";
                     p.WriterActivity = "";
+                    InitializeExportWorkers(p, exportParallelism);
                     p.CatalogValid = 0;
                     p.CatalogTotalKnown = false;
                     p.IsExporting = false;
@@ -818,10 +870,16 @@ public static partial class SyncService
                             p.Workers = Enumerable.Repeat(string.Empty, p.WorkerLimit).ToArray();
                             p.QueuedFiles = 0;
                         });
+                        // Ready titles flow directly into the independent export pool.
+                        // The producer callback is synchronous; the existing catalog
+                        // batch limit bounds the normal backlog without blocking a
+                        // title worker while an export pause is in effect.
+                        using var pipelineCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        var pipelineToken = pipelineCancellation.Token;
                         var files = System.Threading.Channels.Channel.CreateUnbounded<MediaItemInfo>();
-                        var writer = LibraryExporter.SyncSourceAsync(config.OutputDirectory, serverBaseUrl, source,
+                        var writerTask = LibraryExporter.SyncSourceAsync(config.OutputDirectory, serverBaseUrl, source,
                             new List<MediaItemInfo>(), config.SeparateMoviesAndSeriesFolders, false, true,
-                            SharedHttp, cancellationToken, onProgress: (done, _, title, added, _) => UpdateProgress(p =>
+                            SharedHttp, pipelineToken, onProgress: (done, _, title, added, _) => UpdateProgress(p =>
                             {
                                 p.QueuedFiles = Math.Max(0, p.QueuedFiles - (done - p.ExportedItems));
                                 p.ExportedItems = done;
@@ -829,7 +887,20 @@ public static partial class SyncService
                                 if (p.IsExporting) p.CurrentItemTitle = title;
                                 p.TotalAdded = result.TotalAdded + added;
                             }), incoming: files.Reader,
-                            onWriter: ReportWriter, control: control);
+                            onWriter: ReportWriter, control: control,
+                            exportWorkerCount: exportParallelism, onExportWorker: ReportExportWorker);
+                        async Task<ExportSummary> ObserveWriterAsync()
+                        {
+                            try { return await writerTask.ConfigureAwait(false); }
+                            catch
+                            {
+                                // A broken disk/exporter must not keep fetching the
+                                // rest of DR or advance the durable sync cursor.
+                                await pipelineCancellation.CancelAsync().ConfigureAwait(false);
+                                throw;
+                            }
+                        }
+                        var writer = ObserveWriterAsync();
                         try
                         {
                             scraped = await progressAdapter.ScrapeItemsAsync(
@@ -867,10 +938,11 @@ public static partial class SyncService
                                 if (!string.IsNullOrWhiteSpace(upd.LatestSkipped))
                                     AddRecentSkipped($"{source.Name}: {upd.LatestSkipped}");
                             },
-                            cancellationToken, item =>
+                            pipelineToken, item =>
                             {
-                                UpdateProgress(p => p.QueuedFiles++);
-                                files.Writer.TryWrite(item);
+                                pipelineToken.ThrowIfCancellationRequested();
+                                UpdateProgress(p => { p.QueuedFiles++; p.ExportTotal++; });
+                                if (!files.Writer.TryWrite(item)) throw new IOException("Eksportkøen er lukket.");
                                 if (item.Height > 0)
                                     UpdateProgress(p => p.Quality = $"{item.Title} · {item.Height}p · {item.Kbps} kbps");
                             }, onWorker: ReportTitleWorker, control: control).ConfigureAwait(false);
@@ -885,7 +957,7 @@ public static partial class SyncService
                         {
                             files.Writer.TryComplete();
                             try { streamed = await writer.ConfigureAwait(false); }
-                            finally { UpdateProgress(p => { p.Workers = Array.Empty<string>(); p.QueuedFiles = 0; p.WriterActivity = ""; }); }
+                            finally { UpdateProgress(p => { p.Workers = Array.Empty<string>(); p.QueuedFiles = 0; ClearExportWorkers(p); }); }
                         }
                     }
                     else
@@ -958,8 +1030,9 @@ public static partial class SyncService
                             p.TotalAdded = result.TotalAdded + added + (streamed?.AddedCount ?? 0);
                             p.TotalRemoved = result.TotalRemoved + removed;
                         }), confirmedUnavailableKeys: scraped.IsPartial ? null : scraped.ConfirmedUnavailableKeys,
-                        onWriter: ReportWriter, control: control).ConfigureAwait(false);
-                    UpdateProgress(p => p.WriterActivity = "");
+                        onWriter: ReportWriter, control: control,
+                        exportWorkerCount: exportParallelism, onExportWorker: ReportExportWorker).ConfigureAwait(false);
+                    UpdateProgress(ClearExportWorkers);
 
                     exported.AddedCount += streamed?.AddedCount ?? 0;
                     if (source.SyncCycleKey != scraped.CycleKey)
@@ -1175,7 +1248,7 @@ public static partial class SyncService
                 p.LibraryScanPercent = null;
                 p.Phase = hasPartial ? "Venter på næste batch" : (!result.Success ? "Afsluttet med fejl" : manualPartial ? "Delvis synkronisering gemt" : hadCatalogWarning ? "Færdig med katalogadvarsel" : "Færdig");
                 p.HasWarnings = result.HasWarnings;
-                p.WriterActivity = "";
+                ClearExportWorkers(p);
                 p.Workers = Array.Empty<string>();
                 p.Message = result.Message;
                 p.TotalValid = result.TotalValid;
@@ -1203,7 +1276,7 @@ public static partial class SyncService
         }
         finally
         {
-            UpdateProgress(p => { p.Workers = Array.Empty<string>(); p.WriterActivity = ""; p.QueuedFiles = 0; });
+            UpdateProgress(p => { p.Workers = Array.Empty<string>(); ClearExportWorkers(p); p.QueuedFiles = 0; });
             await ReleaseRunAsync(control).ConfigureAwait(false);
         }
     }

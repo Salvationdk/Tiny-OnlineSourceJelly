@@ -15,3 +15,8 @@
 - Brugeren forventer en direkte synkroniseringskontrol, ikke en kildeindstilling, der kun påvirker næste kørsel. Pause dræner aktive enheder og blokerer nye, stop annullerer og forhindrer, at en allerede ventende retry genopliver kørslen. Ingen ubekræftet "stoppet". Afsluttet eksportregistrering bevares.
 - Skriv .strm og binære eksportmedier atomisk; behold gamle gyldige filer, når operationen afbrydes.
 - Titelworkers er egentlige parallelle titelkontroller; filwriter er én separat worker til sikker eksport. Begge skal have nuværende og seneste arbejdsbeskrivelser. Manuel cap 16 og Auto 1–8; ingen automatisk belastningsoptrapning alene ud fra CPU, da netværk/kilde kan være flaskehals.
+
+## 2026-12-22 – adskilte workerpuljer og stabilt dashboard
+- Nicolaj vil have samtidig katalog/metadata og diskeksport, uden at vente på hele kataloget eller langsomme titler. Selvstændige grænser, ikke én fælles slider. Start med 12 + 4 til prøve, ikke en påstået optimal profil. Konservativ Auto, ingen kunstig hastighedsmåling.
+- Én langvarig titel må ikke blokere de andre slots; en delt serie eller kolliderende sti må ikke skrives samtidigt. Registrer kun gennemført titel, bevar færdige filer, ingen generel oprydning ved afbrudt inventar. Sikkerhed, rate limit, adgang og DRM uændret.
+- Statuskort har faste tekstfelter (afkortning med fuld tekst ved hover), og SVG tegnes direkte fra reelle workerhandlinger. Ingen animation baseret på køens størrelse alene. Reduceret bevægelse respekteres.

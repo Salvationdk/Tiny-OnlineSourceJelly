@@ -253,18 +253,49 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 excludedIds.UnionWith(skip.Items.Select(x => x.Id));
             }
         }
-        DiscoveryOutcome? throttledNews = null;
+        // A provider throttle/auth failure stops new admissions without
+        // aborting already-admitted checks. In-flight checks may return a
+        // longer Retry-After, which must be honored.
+        using var admission = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var admissionToken = admission.Token;
+        var resultLock = new object();
+        Task admissionCancellation = Task.CompletedTask;
+        void HaltAdmissions()
+        {
+            if (!admissionToken.IsCancellationRequested)
+                admissionCancellation = admission.CancelAsync();
+        }
+
+        void RememberThrottle(string message, TimeSpan? wait)
+        {
+            lock (resultLock)
+            {
+                var delay = wait ?? defaultDelay;
+                if (!result.RecommendedRetryDelay.HasValue || delay > result.RecommendedRetryDelay.Value)
+                    result.RecommendedRetryDelay = delay;
+                result.IsPartial = true;
+                if (!result.AbortExport)
+                    result.ErrorMessage = $"{message} – delvis synkronisering gemt.";
+                HaltAdmissions();
+            }
+        }
+
         async Task<HashSet<string>?> NewsAsync()
         {
             if (directNews || cached) return null;
             try
             {
                 var news = await DiscoverItemsAsync("https://www.dr.dk/drtv" + newsPath, int.MaxValue, "auto",
-                    new(StringComparer.OrdinalIgnoreCase), http, null, cancellationToken, control: control).ConfigureAwait(false);
-                if (news.RateLimited) { throttledNews = news; return null; }
+                    new(StringComparer.OrdinalIgnoreCase), http, null, admissionToken, control: control).ConfigureAwait(false);
+                if (news.RateLimited)
+                {
+                    RememberThrottle(news.Error ?? "DR begrænser kategoriopslag", news.RetryAfter);
+                    return null;
+                }
                 if (!string.IsNullOrEmpty(news.Error)) return null;
                 return news.Items.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && admissionToken.IsCancellationRequested) { return null; }
             catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
         }
 
@@ -282,7 +313,7 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                 else Interlocked.Increment(ref unknown);
                 return;
             }
-            if (queued < budget)
+            if (!admissionToken.IsCancellationRequested && queued < budget)
             {
                 queued++;
                 pending.Writer.TryWrite(candidate);
@@ -329,9 +360,10 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
         var seasonsByWorker = Enumerable.Range(0, workers).Select(_ => new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase)).ToArray();
         async Task<(MediaItemInfo? Item, StreamResolution? Stream, Exception? Error)> CheckAsync(DiscoveredItem candidate, int slot)
         {
+            using var unit = await SyncRunControl.EnterAsync(control, admissionToken).ConfigureAwait(false);
+            admissionToken.ThrowIfCancellationRequested();
             try
             {
-                using var unit = await SyncRunControl.EnterAsync(control, cancellationToken).ConfigureAwait(false);
                 onWorker?.Invoke(slot, "Metadata · henter programdata · " + candidate.Id);
                 var metadata = await FetchItemMetadataAsync(candidate, seriesByWorker[slot], seasonsByWorker[slot], http, cancellationToken, phase => onWorker?.Invoke(slot, phase)).ConfigureAwait(false);
                 if (metadata == null || !MatchesContentFilter(metadata.Kind, contentFilter)) return (metadata, null, null);
@@ -352,159 +384,183 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
             finally { onWorker?.Invoke(slot, string.Empty); }
         }
         var newsTask = NewsAsync();
-        async Task ConsumeAsync()
+        void PublishOutcome(
+            DiscoveredItem entry, (MediaItemInfo? Item, StreamResolution? Stream, Exception? Error) check, HashSet<string>? news)
         {
-            while (await pending.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        try
+        {
+            Report(new ScrapeProgressUpdate(
+                "Henter metadata...",
+                processedInRound,
+                roundBudget,
+                entry.Id,
+                result.ValidItems.Count,
+                result.InvalidDetails.Count));
+
+            if (check.Error != null) throw check.Error;
+            var item = check.Item;
+            if (item == null)
             {
-                var chunk = new List<DiscoveredItem>(workers);
-                while (chunk.Count < workers && pending.Reader.TryRead(out var next)) chunk.Add(next);
-                roundBudget = Math.Min(Volatile.Read(ref found), budget);
-                Report(new ScrapeProgressUpdate($"Kontrollerer {chunk.Count} titler", processedInRound + 1, roundBudget, chunk[0].Id, result.ValidItems.Count, result.InvalidDetails.Count));
-                var group = await Task.WhenAll(chunk.Select((candidate, index) => CheckAsync(candidate, index))).ConfigureAwait(false);
-                var news = await newsTask.ConfigureAwait(false);
-                if (throttledNews != null) return;
-                for (var slot = 0; slot < chunk.Count; slot++)
+                protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                processed.Add(entry.Id);
+                var err = $"DR-titel ({entry.Id}): Mangler metadata";
+                RecordFailure(entry.Id, err);
+                Report(new ScrapeProgressUpdate("Sprang over manglende metadata", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
+                return;
+            }
+
+            if (!MatchesContentFilter(item.Kind, contentFilter))
+            {
+                processed.Add(entry.Id);
+                if (filtered.Add(entry.Id)) Interlocked.Increment(ref skipped);
+                return;
+            }
+
+            var displayTitle = FormatDisplayTitle(item);
+            Report(new ScrapeProgressUpdate(
+                $"Tjekker stream: {displayTitle}",
+                processedInRound,
+                roundBudget,
+                displayTitle,
+                result.ValidItems.Count,
+                result.InvalidDetails.Count));
+
+            var stream = check.Stream!;
+            if (!stream.Success)
+            {
+                processed.Add(entry.Id);
+                if (!stream.IsConfirmedUnavailable)
                 {
-                    var entry = chunk[slot];
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var check = group[slot];
-                    processedInRound++;
-
-                    try
+                    protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                }
+                else confirmedUnavailable.Add($"{ProviderKey}:{entry.Id}");
+                var err = $"{displayTitle} ({entry.Id}): {stream.Error}";
+                if (stream.UnavailableKind != StreamUnavailableKind.None)
+                {
+                    var drm = stream.UnavailableKind == StreamUnavailableKind.Drm;
+                    if (drm)
                     {
-                        Report(new ScrapeProgressUpdate(
-                            "Henter metadata...",
-                            processedInRound,
-                            roundBudget,
-                            entry.Id,
-                            result.ValidItems.Count,
-                            result.InvalidDetails.Count));
-
-                        if (check.Error != null) throw check.Error;
-                        var item = check.Item;
-                        if (item == null)
-                        {
-                            protectedKeys.Add($"{ProviderKey}:{entry.Id}");
-                            processed.Add(entry.Id);
-                            var err = $"DR-titel ({entry.Id}): Mangler metadata";
-                            RecordFailure(entry.Id, err);
-                            Report(new ScrapeProgressUpdate("Sprang over manglende metadata", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
-                            continue;
-                        }
-
-                        if (!MatchesContentFilter(item.Kind, contentFilter))
-                        {
-                            processed.Add(entry.Id);
-                            if (filtered.Add(entry.Id)) Interlocked.Increment(ref skipped);
-                            continue;
-                        }
-
-                        var displayTitle = FormatDisplayTitle(item);
-                        Report(new ScrapeProgressUpdate(
-                            $"Tjekker stream: {displayTitle}",
-                            processedInRound,
-                            roundBudget,
-                            displayTitle,
-                            result.ValidItems.Count,
-                            result.InvalidDetails.Count));
-
-                        var stream = check.Stream!;
-                        if (!stream.Success)
-                        {
-                            if (stream.IsAuthError)
-                            {
-                                result.AbortExport = true;
-                                result.ErrorMessage = stream.Error;
-                                RecordFailure(entry.Id, $"{displayTitle} ({entry.Id}): {stream.Error}");
-                                Report(new ScrapeProgressUpdate("Login-fejl", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, stream.Error));
-                                return;
-                            }
-
-                            processed.Add(entry.Id);
-                            if (!stream.IsConfirmedUnavailable)
-                            {
-                                protectedKeys.Add($"{ProviderKey}:{entry.Id}");
-                            }
-                            else confirmedUnavailable.Add($"{ProviderKey}:{entry.Id}");
-                            var err = $"{displayTitle} ({entry.Id}): {stream.Error}";
-                            if (stream.UnavailableKind != StreamUnavailableKind.None)
-                            {
-                                var drm = stream.UnavailableKind == StreamUnavailableKind.Drm;
-                                if (drm)
-                                {
-                                    if (drmIds.Add(entry.Id)) Interlocked.Increment(ref drmCount);
-                                }
-                                else if (unavailableIds.Add(entry.Id)) Interlocked.Increment(ref missingCount);
-                                result.UnavailableDetails.Add(new UnavailableItemDetail(entry.Id, displayTitle, drm ? "drm" : "missing-link", stream.Error));
-                                Report(new ScrapeProgressUpdate($"Ikke afspillelig: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, LatestSkipped: err));
-                            }
-                            else
-                            {
-                                RecordFailure(entry.Id, err);
-                                Report(new ScrapeProgressUpdate($"Fejl: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
-                            }
-                            continue;
-                        }
-
-                        if (!IsAllowedStreamHost(stream.StreamUrl))
-                        {
-                            protectedKeys.Add($"{ProviderKey}:{entry.Id}");
-                            processed.Add(entry.Id);
-                            var err = $"{displayTitle} ({entry.Id}): Stream-vært ikke på tilladt liste";
-                            RecordFailure(entry.Id, err);
-                            Report(new ScrapeProgressUpdate($"Afvist vært: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
-                            continue;
-                        }
-
-                        item.SubtitleUrl = stream.SubtitleUrl;
-                        item.SubtitleLanguage = "da";
-                        item.DirectStreamUrl = stream.StreamUrl;
-                        item.UseRedirectEndpoint = !useDirect;
-
-                        item.IsNews = cached ? entry.IsNews : directNews ? true : news?.Contains(entry.Id);
-                        result.ValidItems.Add(item);
-                        onReady?.Invoke(item);
-                        processed.Add(entry.Id);
-                        validKeys.Add($"{item.Provider}:{item.ItemId}");
-                        Interlocked.Increment(ref good);
-                        Report(new ScrapeProgressUpdate(
-                            $"Klar: {displayTitle}",
-                            processedInRound,
-                            roundBudget,
-                            displayTitle,
-                            result.ValidItems.Count,
-                            result.InvalidDetails.Count));
+                        if (drmIds.Add(entry.Id)) Interlocked.Increment(ref drmCount);
                     }
-                    catch (SourceRateLimitException rlEx)
+                    else if (unavailableIds.Add(entry.Id)) Interlocked.Increment(ref missingCount);
+                    result.UnavailableDetails.Add(new UnavailableItemDetail(entry.Id, displayTitle, drm ? "drm" : "missing-link", stream.Error));
+                    Report(new ScrapeProgressUpdate($"Ikke afspillelig: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, LatestSkipped: err));
+                }
+                else
+                {
+                    RecordFailure(entry.Id, err);
+                    Report(new ScrapeProgressUpdate($"Fejl: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
+                }
+                return;
+            }
+
+            if (!IsAllowedStreamHost(stream.StreamUrl))
+            {
+                protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+                processed.Add(entry.Id);
+                var err = $"{displayTitle} ({entry.Id}): Stream-vært ikke på tilladt liste";
+                RecordFailure(entry.Id, err);
+                Report(new ScrapeProgressUpdate($"Afvist vært: {displayTitle}", processedInRound, roundBudget, displayTitle, result.ValidItems.Count, result.InvalidDetails.Count, err));
+                return;
+            }
+
+            item.SubtitleUrl = stream.SubtitleUrl;
+            item.SubtitleLanguage = "da";
+            item.DirectStreamUrl = stream.StreamUrl;
+            item.UseRedirectEndpoint = !useDirect;
+
+            item.IsNews = cached ? entry.IsNews : directNews ? true : news?.Contains(entry.Id);
+            onReady?.Invoke(item);
+            result.ValidItems.Add(item);
+            processed.Add(entry.Id);
+            validKeys.Add($"{item.Provider}:{item.ItemId}");
+            Interlocked.Increment(ref good);
+            Report(new ScrapeProgressUpdate(
+                $"Klar: {displayTitle}",
+                processedInRound,
+                roundBudget,
+                displayTitle,
+                result.ValidItems.Count,
+                result.InvalidDetails.Count));
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+        {
+            processed.Add(entry.Id);
+            // The metadata endpoint alone doesn't prove the video is gone.
+            protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+            RecordFailure(entry.Id, $"DR-titel ({entry.Id}): Metadata ikke tilgængelige (HTTP {(int)ex.StatusCode!.Value})");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            processed.Add(entry.Id);
+            protectedKeys.Add($"{ProviderKey}:{entry.Id}");
+            var err = $"DR-titel ({entry.Id}): {(ex is HttpRequestException request && request.StatusCode is { } status ? $"DR-opslag fejlede (HTTP {(int)status})" : $"DR-opslag fejlede ({ex.GetType().Name})")}";
+            RecordFailure(entry.Id, err);
+            Report(new ScrapeProgressUpdate("Fejl ved opslag", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
+        }
+        }
+
+        async Task ConsumeSlotAsync(int slot)
+        {
+            try
+            {
+                while (await pending.Reader.WaitToReadAsync(admissionToken).ConfigureAwait(false))
+                {
+                    if (!pending.Reader.TryRead(out var entry)) continue;
+                    admissionToken.ThrowIfCancellationRequested();
+                    var check = await CheckAsync(entry, slot).ConfigureAwait(false);
+                    if (check.Error is SourceRateLimitException rate)
                     {
-                        var delay = group.Select(x => x.Error).OfType<SourceRateLimitException>().Select(x => x.RetryAfter ?? defaultDelay).DefaultIfEmpty(defaultDelay).Max();
-                        result.IsPartial = true;
-                        result.RecommendedRetryDelay = delay;
-                        result.ErrorMessage = $"{rlEx.Message} – delvis synkronisering gemt.";
-                        Report(new ScrapeProgressUpdate("Kilde begrænset – venter på partial sync", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, rlEx.Message));
-                        SaveCheckpoint();
+                        RememberThrottle(rate.Message, rate.RetryAfter);
+                        lock (resultLock)
+                            Report(new ScrapeProgressUpdate("Kilde begrænset – venter på partial sync", processedInRound,
+                                roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, rate.Message));
                         return;
                     }
-                    catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                    if (check.Stream?.IsAuthError == true)
                     {
-                        processed.Add(entry.Id);
-                        // The metadata endpoint alone doesn't prove the video is gone.
-                        protectedKeys.Add($"{ProviderKey}:{entry.Id}");
-                        RecordFailure(entry.Id, $"DR-titel ({entry.Id}): Metadata ikke tilgængelige (HTTP {(int)ex.StatusCode!.Value})");
+                        lock (resultLock)
+                        {
+                            if (!result.AbortExport)
+                            {
+                                result.AbortExport = true;
+                                result.ErrorMessage = check.Stream.Error;
+                                var title = check.Item is { } item ? FormatDisplayTitle(item) : entry.Id;
+                                RecordFailure(entry.Id, $"{title} ({entry.Id}): {check.Stream.Error}");
+                                HaltAdmissions();
+                                Report(new ScrapeProgressUpdate("Login-fejl", processedInRound, roundBudget, title,
+                                    result.ValidItems.Count, result.InvalidDetails.Count, check.Stream.Error));
+                            }
+                        }
+                        return;
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+
+                    var news = await newsTask.WaitAsync(admissionToken).ConfigureAwait(false);
+                    // Publishing a result is also a unit: an already-drained pause
+                    // must not change counters or enqueue more exports.
+                    using var publishUnit = await SyncRunControl.EnterAsync(control, admissionToken).ConfigureAwait(false);
+                    lock (resultLock)
                     {
-                        processed.Add(entry.Id);
-                        protectedKeys.Add($"{ProviderKey}:{entry.Id}");
-                        var err = $"DR-titel ({entry.Id}): {(ex is HttpRequestException request && request.StatusCode is { } status ? $"DR-opslag fejlede (HTTP {(int)status})" : $"DR-opslag fejlede ({ex.GetType().Name})")}";
-                        RecordFailure(entry.Id, err);
-                        Report(new ScrapeProgressUpdate("Fejl ved opslag", processedInRound, roundBudget, entry.Id, result.ValidItems.Count, result.InvalidDetails.Count, err));
+                        if (admissionToken.IsCancellationRequested) return;
+                        processedInRound++;
+                        roundBudget = Math.Min(Volatile.Read(ref found), budget);
+                        PublishOutcome(entry, check, news);
                     }
                 }
             }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && admissionToken.IsCancellationRequested)
+            {
+                // A halted pipeline must not claim queued/admitted-but-unpublished
+                // titles as processed. They may be retried from the checkpoint.
+            }
+            catch
+            {
+                lock (resultLock) HaltAdmissions();
+                throw;
+            }
         }
 
-        var consumer = ConsumeAsync();
+        var consumer = Task.WhenAll(Enumerable.Range(0, workers).Select(ConsumeSlotAsync));
         DiscoveryOutcome discoveryOutcome;
         try
         {
@@ -525,28 +581,33 @@ public class DrtvAdapter : IProgressAwareWebKildeAdapter
                     seriesCache,
                     http,
                     (phase, count) => Publish(new ScrapeProgressUpdate(phase, 0, 0, string.Empty, 0, 0, CatalogFound: count)),
-                    cancellationToken, Enqueue, categories, control).ConfigureAwait(false);
+                    admissionToken, Enqueue, categories, control).ConfigureAwait(false);
+                if (discoveryOutcome.RateLimited)
+                    RememberThrottle(discoveryOutcome.Error ?? "DR begrænser katalogopslag", discoveryOutcome.RetryAfter);
                 if (!discoveryOutcome.RateLimited && !result.HasUncertainErrors && string.IsNullOrEmpty(discoveryOutcome.Error))
                     source.FoundCategories = categories.OrderBy(x => x).ToList();
                 else source.FoundCategories = source.FoundCategories.Union(categories).OrderBy(x => x).ToList();
             }
 
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && admissionToken.IsCancellationRequested)
+        {
+            // Discovery stopped before the complete inventory was collected:
+            // never cache this as complete or allow unseen entries to be pruned.
+            discoveryOutcome = new DiscoveryOutcome(new(), true, null, null);
+        }
         finally
         {
             pending.Writer.TryComplete();
             try { await consumer.ConfigureAwait(false); }
-            finally { await newsTask.ConfigureAwait(false); }
+            finally
+            {
+                try { await newsTask.ConfigureAwait(false); }
+                finally { await admissionCancellation.ConfigureAwait(false); }
+            }
         }
-        result.DiscoveredTotal = discoveryOutcome.Items.Count;
-        if (throttledNews != null)
-        {
-            result.IsPartial = true;
-            result.RecommendedRetryDelay = throttledNews.RetryAfter ?? defaultDelay;
-            result.ErrorMessage = throttledNews.Error ?? "DR begrænser kategoriopslag.";
-            SaveCheckpoint();
-        }
-        if (result.AbortExport || throttledNews != null) { SaveCheckpoint(); return result; }
+        result.DiscoveredTotal = Volatile.Read(ref found);
+        if (result.AbortExport) { SaveCheckpoint(); return result; }
         var excludedCount = discoveryOutcome.Items.RemoveAll(x => excludedIds.Contains(x.Id));
         var newsIds = await newsTask.ConfigureAwait(false);
         if (!cached)

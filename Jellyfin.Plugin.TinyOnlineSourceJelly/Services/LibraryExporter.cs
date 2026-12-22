@@ -33,6 +33,8 @@ public class ExportedEntry
     public string SeriesDir { get; set; } = string.Empty;
 
     public string SeasonDir { get; set; } = string.Empty;
+
+    public string SeriesIdentity { get; set; } = string.Empty;
 }
 
 public static partial class LibraryExporter
@@ -59,9 +61,15 @@ public static partial class LibraryExporter
         Action<int, int, string, int, int>? onProgress = null,
         System.Threading.Channels.ChannelReader<MediaItemInfo>? incoming = null,
         IEnumerable<string>? confirmedUnavailableKeys = null,
-        Action<string>? onWriter = null, SyncRunControl? control = null)
+        Action<string>? onWriter = null, SyncRunControl? control = null,
+        int exportWorkerCount = 1, Action<int, string, string>? onExportWorker = null)
     {
-        using var writerScope = onWriter == null ? null : new WriterScope(onWriter);
+        void SharedWriter(string activity)
+        {
+            onWriter?.Invoke(activity);
+            onExportWorker?.Invoke(0, string.Empty, activity);
+        }
+        using var writerScope = onWriter == null && onExportWorker == null ? null : new WriterScope(SharedWriter);
         var summary = new ExportSummary { ValidCount = validItems.Count };
         var sep = Path.DirectorySeparatorChar;
         var rootFull = Path.GetFullPath(outputRoot);
@@ -76,13 +84,13 @@ public static partial class LibraryExporter
         {
             Directory.CreateDirectory(rootFull);
             Directory.CreateDirectory(stateDir);
-            onWriter?.Invoke("Læser eksisterende eksportregister");
+            SharedWriter("Læser eksisterende eksportregister");
             previous = LoadState(statePath);
             otherPaths = LoadOtherSourcePaths(stateDir, statePath);
         }
         var current = new Dictionary<string, ExportedEntry>(previous, StringComparer.Ordinal);
-        var writtenSeries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var writtenSeasons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var writtenSeries = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        var writtenSeasons = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
         var cleanBaseUrl = serverBaseUrl.TrimEnd('/');
         var sourceFolder = SanitizeName(source.Name, "Kilde", 60);
@@ -90,28 +98,70 @@ public static partial class LibraryExporter
         activeKeysThisRun.UnionWith(protectedKeys ?? Enumerable.Empty<string>());
 
         var exportedCount = 0;
-        async IAsyncEnumerable<MediaItemInfo> ReadItems()
+        using var pool = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var registryLock = new object();
+        var reserved = new List<WorkReservation>();
+        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var directories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var legacySeries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unverifiedSeries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, entry) in previous)
         {
-            foreach (var item in validItems) yield return item;
-            if (incoming != null)
+            if (key.StartsWith("retired:", StringComparison.Ordinal)) continue;
+            files.TryAdd(EntryPath(entry), key);
+            if (entry.Kind == "Movie") directories.TryAdd(entry.ItemDir, key);
+            else if (!string.IsNullOrEmpty(entry.SeriesIdentity))
+                directories.TryAdd(entry.SeriesDir, "series:" + entry.SeriesIdentity);
+            else if (!string.IsNullOrEmpty(entry.SeriesDir))
+                legacySeries.Add(entry.SeriesDir);
+        }
+        var next = 0;
+        bool Overlaps(string a, string b) =>
+            string.Equals(a, b, StringComparison.OrdinalIgnoreCase)
+            || a.StartsWith(b + sep, StringComparison.OrdinalIgnoreCase)
+            || b.StartsWith(a + sep, StringComparison.OrdinalIgnoreCase);
+
+        async Task<WorkReservation?> TakeAsync(int slot)
+        {
+            while (true)
             {
-                while (true)
+                pool.Token.ThrowIfCancellationRequested();
+                lock (registryLock)
                 {
-                    if (incoming.TryRead(out var item))
+                    MediaItemInfo? item = null;
+                    if (next < validItems.Count) item = validItems[next++];
+                    else if (incoming != null) incoming.TryRead(out item);
+                    if (item != null)
                     {
-                        yield return item;
-                        continue;
+                        var key = $"{item.Provider}:{item.ItemId}";
+                        const string newsFolder = "Nyheder og debat";
+                        previous.TryGetValue(key, out var old);
+                        var news = item.IsNews ?? (old?.ItemDir.StartsWith(newsFolder + "/", StringComparison.OrdinalIgnoreCase) == true);
+                        var episode = item.Kind == MediaItemKind.Episode && !string.IsNullOrWhiteSpace(item.SeriesTitle);
+                        var kind = episode ? SeriesFolderName : MoviesFolderName;
+                        var container = news
+                            ? (separateMoviesAndSeriesFolders ? Path.Combine(newsFolder, kind) : newsFolder)
+                            : (separateMoviesAndSeriesFolders ? kind : sourceFolder);
+                        var path = Path.GetFullPath(Path.Combine(rootFull, container, episode ? SeriesFolder(item) : MovieFolder(item)));
+                        // FIFO reservations for the same item or intersecting output trees.
+                        // Series metadata/assets and every season share the same tree.
+                        var blockers = reserved.Where(w => w.Key == key || Overlaps(w.Path, path)).Select(w => w.Done.Task).ToArray();
+                        var waiting = new WorkReservation(item, key, path, episode, blockers);
+                        reserved.Add(waiting);
+                        return waiting;
                     }
+                    if (incoming == null) return null;
                     onWriter?.Invoke("Venter på titler");
-                    if (!await incoming.WaitToReadAsync(cancellationToken).ConfigureAwait(false)) break;
                 }
+                onExportWorker?.Invoke(slot, string.Empty, "Venter på titler");
+                if (!await incoming.WaitToReadAsync(pool.Token).ConfigureAwait(false)) return null;
             }
         }
 
         var modified = false;
         async Task PersistStateAsync(CancellationToken token)
         {
-            onWriter?.Invoke("Gemmer eksportregister");
+            SharedWriter("Gemmer eksportregister");
             var stateJson = JsonSerializer.Serialize(current, new JsonSerializerOptions { WriteIndented = true });
             var temporaryState = statePath + ".tmp";
             try
@@ -123,82 +173,117 @@ public static partial class LibraryExporter
             finally { File.Delete(temporaryState); }
         }
 
+        async Task ExportWorkerAsync(int slot)
+        {
+            if (exportWorkerCount > 1) await Task.Yield(); // Start all parallel slots before draining an initial list.
+            try
+            {
+                while (await TakeAsync(slot).ConfigureAwait(false) is { } work)
+                {
+                    var item = work.Item;
+                    void Writer(string activity)
+                    {
+                        onExportWorker?.Invoke(slot, item.Title, activity);
+                        lock (registryLock) onWriter?.Invoke(activity);
+                    }
+                    try
+                    {
+                        if (work.Blockers.Length != 0)
+                        {
+                            onExportWorker?.Invoke(slot, item.Title, "Venter på en overlappende mappe");
+                            await Task.WhenAll(work.Blockers).WaitAsync(pool.Token).ConfigureAwait(false);
+                        }
+                        // A worker waiting for data or a path is not a running unit.
+                        onExportWorker?.Invoke(slot, item.Title, "Venter på arbejdsadgang");
+                        using var unit = await SyncRunControl.EnterAsync(control, pool.Token).ConfigureAwait(false);
+                        onExportWorker?.Invoke(slot, item.Title, "Starter eksport");
+                        var suffix = ToRelativeUnixPath(rootFull, work.Path);
+                        var seriesWritable = true;
+                        // Older registries do not have a series identity. Inspect only the
+                        // existing own NFO for this reserved tree, outside the registry lock.
+                        bool inspectLegacy;
+                        lock (registryLock)
+                            inspectLegacy = work.Episode && legacySeries.Contains(suffix) && !directories.ContainsKey(suffix)
+                                && !unverifiedSeries.Contains(suffix);
+                        var legacyIdentity = inspectLegacy ? ReadLegacySeriesIdentity(rootFull, rootPrefix, suffix) : null;
+                        lock (registryLock)
+                        {
+                            if (inspectLegacy)
+                            {
+                                if (legacyIdentity == null) unverifiedSeries.Add(suffix);
+                                else directories.TryAdd(suffix, "series:" + legacyIdentity);
+                            }
+                            var baseName = work.Episode ? EpisodeBaseName(item) : MovieBaseName(item);
+                            var folderOwner = work.Episode ? "series:" + SeriesIdentity(item) : work.Key;
+                            var fileKey = (work.Episode ? suffix + "/" + SeasonFolder(item) : suffix) + "/" + baseName;
+                            // Sanitizing/truncating source names can alias two different items.
+                            // Refuse to overwrite either one's media or shared artwork/NFO.
+                            if ((directories.TryGetValue(suffix, out var owner) && owner != folderOwner) ||
+                                (!work.Episode && legacySeries.Contains(suffix)) ||
+                                (files.TryGetValue(fileKey, out var fileOwner) && fileOwner != work.Key))
+                                throw new IOException("To forskellige titler har samme eksportsti. Eksisterende filer er bevaret.");
+                            seriesWritable = !work.Episode || !unverifiedSeries.Contains(suffix);
+                            if (seriesWritable) directories[suffix] = folderOwner;
+                            files[fileKey] = work.Key;
+                            onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
+                        }
+                        if (!string.Equals(item.Provider, "drtv", StringComparison.Ordinal))
+                            throw new InvalidOperationException("Kun DR TV kan eksporteres.");
+                        var streamTarget = item.Height > 0 && cleanBaseUrl.Length > 0
+                            ? $"{cleanBaseUrl}/TinyOnlineSource/Best/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}/master.m3u8"
+                            : item.UseRedirectEndpoint
+                            ? $"{cleanBaseUrl}/TinyOnlineSource/Play/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}"
+                            : item.DirectStreamUrl;
+                        if (string.IsNullOrWhiteSpace(streamTarget))
+                            throw new IOException($"Ingen streamadresse for {item.ItemId}.");
+
+                        var entry = work.Episode
+                            ? await ExportEpisodeAsync(rootFull, rootPrefix, work.Path, source.Name, item, streamTarget,
+                                writtenSeries, writtenSeasons, seriesWritable, http, pool.Token, Writer).ConfigureAwait(false)
+                            : await ExportMovieAsync(rootFull, rootPrefix, work.Path, source.Name, item, streamTarget,
+                                http, pool.Token, Writer).ConfigureAwait(false);
+                        if (string.IsNullOrWhiteSpace(entry.ItemDir))
+                            throw new IOException($"Kunne ikke eksportere {item.ItemId} til biblioteket.");
+
+                        lock (registryLock)
+                        {
+                            if (!current.TryGetValue(work.Key, out var old)) summary.AddedCount++;
+                            else if (EntryPath(old) != EntryPath(entry))
+                                current["retired:" + EntryPath(old)] = old;
+
+                            activeKeysThisRun.Add(work.Key);
+                            current[work.Key] = entry;
+                            modified = true;
+                            exportedCount++;
+                            onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
+                        }
+                    }
+                    catch
+                    {
+                        // Cancel sibling admissions before handing this path to a waiter.
+                        await pool.CancelAsync().ConfigureAwait(false);
+                        throw;
+                    }
+                    finally
+                    {
+                        lock (registryLock) reserved.Remove(work);
+                        work.Done.TrySetResult();
+                    }
+                }
+            }
+            catch
+            {
+                await pool.CancelAsync().ConfigureAwait(false);
+                throw;
+            }
+            finally { onExportWorker?.Invoke(slot, string.Empty, string.Empty); }
+        }
+
         try
         {
-            await foreach (var item in ReadItems().ConfigureAwait(false))
-            {
-                using var unit = await SyncRunControl.EnterAsync(control, cancellationToken).ConfigureAwait(false);
-                onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
-
-                if (!string.Equals(item.Provider, "drtv", StringComparison.Ordinal))
-                    throw new InvalidOperationException("Kun DR TV kan eksporteres.");
-                var streamTarget = item.Height > 0 && cleanBaseUrl.Length > 0
-                    ? $"{cleanBaseUrl}/TinyOnlineSource/Best/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}/master.m3u8"
-                    : item.UseRedirectEndpoint
-                    ? $"{cleanBaseUrl}/TinyOnlineSource/Play/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}"
-                    : item.DirectStreamUrl;
-
-                if (string.IsNullOrWhiteSpace(streamTarget))
-                    throw new IOException($"Ingen streamadresse for {item.ItemId}.");
-
-                var key = $"{item.Provider}:{item.ItemId}";
-                ExportedEntry exportedEntry;
-                const string newsFolder = "Nyheder og debat";
-                previous.TryGetValue(key, out var old);
-                var news = item.IsNews ?? (old?.ItemDir.StartsWith(newsFolder + "/", StringComparison.OrdinalIgnoreCase) == true);
-                string Container(string kind) => news
-                    ? (separateMoviesAndSeriesFolders ? Path.Combine(newsFolder, kind) : newsFolder)
-                    : (separateMoviesAndSeriesFolders ? kind : sourceFolder);
-
-                if (item.Kind == MediaItemKind.Episode && !string.IsNullOrWhiteSpace(item.SeriesTitle))
-                {
-                    exportedEntry = await ExportEpisodeAsync(
-                        rootFull,
-                        rootPrefix,
-                        Container(SeriesFolderName),
-                        source.Name,
-                        item,
-                        streamTarget,
-                        writtenSeries,
-                        writtenSeasons,
-                        http,
-                        cancellationToken,
-                        onWriter).ConfigureAwait(false);
-                }
-                else
-                {
-                    exportedEntry = await ExportMovieAsync(
-                        rootFull,
-                        rootPrefix,
-                        Container(MoviesFolderName),
-                        source.Name,
-                        item,
-                        streamTarget,
-                        http,
-                        cancellationToken,
-                        onWriter).ConfigureAwait(false);
-                }
-
-                if (string.IsNullOrWhiteSpace(exportedEntry.ItemDir))
-                {
-                    throw new IOException($"Kunne ikke eksportere {item.ItemId} til biblioteket.");
-                }
-
-                if (!previous.ContainsKey(key))
-                {
-                    summary.AddedCount++;
-                }
-
-                // Retain the old path until a complete, verified run can safely retire it.
-                if (old != null && EntryPath(old) != EntryPath(exportedEntry))
-                    current["retired:" + EntryPath(old)] = old;
-
-                activeKeysThisRun.Add(key);
-                current[key] = exportedEntry;
-                modified = true;
-                exportedCount++;
-                onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
-            }
+            var workers = Enumerable.Range(0, Math.Clamp(exportWorkerCount, 1, 8))
+                .Select(ExportWorkerAsync).ToArray();
+            await Task.WhenAll(workers).ConfigureAwait(false);
 
             if (removeInvalid)
             {
@@ -216,7 +301,7 @@ public static partial class LibraryExporter
                     var path = EntryPath(current[remKey]);
                     if (!otherPaths.Contains(path) && !retained.Contains(path))
                     {
-                        onWriter?.Invoke("Rydder udløbet eksport op");
+                        SharedWriter("Rydder udløbet eksport op");
                         if (DeleteExportedEntry(rootFull, rootPrefix, current[remKey]) && !remKey.StartsWith("retired:", StringComparison.Ordinal))
                             summary.RemovedCount++;
                     }
@@ -230,7 +315,7 @@ public static partial class LibraryExporter
             using var stateUnit = await SyncRunControl.EnterAsync(control, cancellationToken).ConfigureAwait(false);
             await PersistStateAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (modified)
+        catch when (modified)
         {
             // Persist only completed writes/removals already performed. The sync
             // cursor still points to the last fully committed batch.
@@ -242,6 +327,62 @@ public static partial class LibraryExporter
         return summary;
     }
 
+    private sealed record WorkReservation(MediaItemInfo Item, string Key, string Path, bool Episode, Task[] Blockers)
+    {
+        internal TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private static string MovieFolder(MediaItemInfo item)
+    {
+        var safeId = SanitizeName(item.ItemId, "id", 48);
+        var title = item.Year.HasValue ? $"{item.Title} ({item.Year.Value})" : item.Title;
+        return $"{SanitizeName(title, safeId, 60)} [{safeId}]";
+    }
+
+    private static string SeriesFolder(MediaItemInfo item)
+    {
+        var safeSeriesId = SanitizeName(SeriesIdentity(item), "serie", 48);
+        var title = item.SeriesYear.HasValue ? $"{item.SeriesTitle} ({item.SeriesYear.Value})" : item.SeriesTitle;
+        return $"{SanitizeName(title, safeSeriesId, 55)} [{safeSeriesId}]";
+    }
+
+    private static string? ReadLegacySeriesIdentity(string root, string prefix, string relative)
+    {
+        try
+        {
+            var directory = ResolveSafePath(root, prefix, relative, minDepth: 2);
+            if (directory == null) return null;
+            var file = new FileInfo(Path.Combine(directory, "tvshow.nfo"));
+            if (!file.Exists || file.Length > 1_000_000 || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+            return XElement.Load(file.FullName).Elements("uniqueid")
+                .Where(id => (string?)id.Attribute("type") == "tinyonlinesource")
+                .Select(id => id.Value)
+                .FirstOrDefault(id => id.StartsWith("drtv:", StringComparison.Ordinal) && id.Length > 5)?[5..];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException)
+        { return null; }
+    }
+
+    private static string SeriesIdentity(MediaItemInfo item) =>
+        string.IsNullOrWhiteSpace(item.SeriesId) ? item.SeriesTitle : item.SeriesId;
+
+    private static string MovieBaseName(MediaItemInfo item) =>
+        SanitizeName(item.Title, SanitizeName(item.ItemId, "id", 48), 80);
+
+    private static int SeasonNumber(MediaItemInfo item) => Math.Max(0, item.SeasonNumber ?? 1);
+    private static string SeasonFolder(MediaItemInfo item) => $"Season {SeasonNumber(item):D2}";
+
+    private static string EpisodeBaseName(MediaItemInfo item)
+    {
+        var safeEpId = SanitizeName(item.ItemId, "ep", 40);
+        var shortSeries = SanitizeName(item.SeriesTitle, "Serie", 35);
+        var shortEpTitle = SanitizeName(string.IsNullOrWhiteSpace(item.EpisodeTitle) ? item.Title : item.EpisodeTitle, safeEpId, 40);
+        var seasonNum = SeasonNumber(item);
+        return item.EpisodeNumber.HasValue && item.EpisodeNumber.Value > 0
+            ? $"{shortSeries} - S{seasonNum:D2}E{item.EpisodeNumber.Value:D2} - {shortEpTitle} [{safeEpId}]"
+            : $"{shortSeries} - S{seasonNum:D2} - {shortEpTitle} [{safeEpId}]";
+    }
+
     private sealed class WriterScope(Action<string> notify) : IDisposable
     {
         public void Dispose() => notify(string.Empty);
@@ -250,7 +391,7 @@ public static partial class LibraryExporter
     private static async Task<ExportedEntry> ExportMovieAsync(
         string rootFull,
         string rootPrefix,
-        string containerFolder,
+        string itemDir,
         string sourceName,
         MediaItemInfo item,
         string streamTarget,
@@ -258,12 +399,6 @@ public static partial class LibraryExporter
         CancellationToken cancellationToken,
         Action<string>? onWriter)
     {
-        var safeId = SanitizeName(item.ItemId, "id", 48);
-        var titleRaw = item.Year.HasValue ? $"{item.Title} ({item.Year.Value})" : item.Title;
-        var titlePart = SanitizeName(titleRaw, safeId, 60);
-        var folderName = $"{titlePart} [{safeId}]";
-
-        var itemDir = Path.GetFullPath(Path.Combine(rootFull, containerFolder, folderName));
         if (!itemDir.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
         {
             return new ExportedEntry();
@@ -271,7 +406,7 @@ public static partial class LibraryExporter
 
         Directory.CreateDirectory(itemDir);
 
-        var baseName = SanitizeName(item.Title, safeId, 80);
+        var baseName = MovieBaseName(item);
         onWriter?.Invoke("Skriver afspilningslink (.strm)");
         await WriteAtomicTextAsync(Path.Combine(itemDir, $"{baseName}.strm"), streamTarget, cancellationToken).ConfigureAwait(false);
         WriteMovieNfo(Path.Combine(itemDir, $"{baseName}.nfo"), sourceName, item, onWriter: onWriter);
@@ -305,25 +440,20 @@ public static partial class LibraryExporter
     private static async Task<ExportedEntry> ExportEpisodeAsync(
         string rootFull,
         string rootPrefix,
-        string containerFolder,
+        string seriesDir,
         string sourceName,
         MediaItemInfo item,
         string streamTarget,
-        HashSet<string> writtenSeries,
-        HashSet<string> writtenSeasons,
+        System.Collections.Concurrent.ConcurrentDictionary<string, byte> writtenSeries,
+        System.Collections.Concurrent.ConcurrentDictionary<string, byte> writtenSeasons,
+        bool seriesWritable,
         HttpClient http,
         CancellationToken cancellationToken,
         Action<string>? onWriter)
     {
-        var safeSeriesId = SanitizeName(string.IsNullOrWhiteSpace(item.SeriesId) ? item.SeriesTitle : item.SeriesId, "serie", 48);
-        var seriesTitleRaw = item.SeriesYear.HasValue ? $"{item.SeriesTitle} ({item.SeriesYear.Value})" : item.SeriesTitle;
-        var seriesTitlePart = SanitizeName(seriesTitleRaw, safeSeriesId, 55);
-        var seriesFolderName = $"{seriesTitlePart} [{safeSeriesId}]";
+        var seasonNum = SeasonNumber(item);
+        var seasonFolderName = SeasonFolder(item);
 
-        var seasonNum = Math.Max(0, item.SeasonNumber ?? 1);
-        var seasonFolderName = $"Season {seasonNum:D2}";
-
-        var seriesDir = Path.GetFullPath(Path.Combine(rootFull, containerFolder, seriesFolderName));
         var seasonDir = Path.GetFullPath(Path.Combine(seriesDir, seasonFolderName));
         if (!seriesDir.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) ||
             !seasonDir.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
@@ -334,8 +464,7 @@ public static partial class LibraryExporter
         Directory.CreateDirectory(seriesDir);
         Directory.CreateDirectory(seasonDir);
 
-        var seriesKey = $"{item.Provider}:{safeSeriesId}";
-        if (writtenSeries.Add(seriesKey))
+        if (seriesWritable && writtenSeries.TryAdd(seriesDir, 0))
         {
             WriteTvShowNfo(Path.Combine(seriesDir, "tvshow.nfo"), sourceName, item, onWriter: onWriter);
             await LogoAsync(seriesDir,item.ShowMetadata,http,cancellationToken,onWriter).ConfigureAwait(false);
@@ -351,20 +480,13 @@ public static partial class LibraryExporter
             }
         }
 
-        var seasonKey = $"{seriesKey}:S{seasonNum:D2}";
-        if (writtenSeasons.Add(seasonKey))
+        if (seriesWritable && writtenSeasons.TryAdd(seasonDir, 0))
         {
             WriteSeasonNfo(Path.Combine(seasonDir, "season.nfo"), seasonNum, onWriter: onWriter);
         }
 
-        var safeEpId = SanitizeName(item.ItemId, "ep", 40);
-        var shortSeries = SanitizeName(item.SeriesTitle, "Serie", 35);
         var epTitleClean = string.IsNullOrWhiteSpace(item.EpisodeTitle) ? item.Title : item.EpisodeTitle;
-        var shortEpTitle = SanitizeName(epTitleClean, safeEpId, 40);
-
-        var baseName = item.EpisodeNumber.HasValue && item.EpisodeNumber.Value > 0
-            ? $"{shortSeries} - S{seasonNum:D2}E{item.EpisodeNumber.Value:D2} - {shortEpTitle} [{safeEpId}]"
-            : $"{shortSeries} - S{seasonNum:D2} - {shortEpTitle} [{safeEpId}]";
+        var baseName = EpisodeBaseName(item);
 
         onWriter?.Invoke("Skriver afspilningslink (.strm)");
         await WriteAtomicTextAsync(Path.Combine(seasonDir, $"{baseName}.strm"), streamTarget, cancellationToken).ConfigureAwait(false);
@@ -389,6 +511,7 @@ public static partial class LibraryExporter
             FileBase = baseName,
             SeriesDir = ToRelativeUnixPath(rootFull, seriesDir),
             SeasonDir = ToRelativeUnixPath(rootFull, seasonDir),
+            SeriesIdentity = seriesWritable ? SeriesIdentity(item) : "",
         };
     }
 
