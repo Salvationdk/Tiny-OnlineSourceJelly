@@ -50,9 +50,57 @@ public sealed class StreamImdbAdapter : IWebKildeAdapter
         {
             var json = Regex.Replace(script,@"<[^>]*>"," ",RegexOptions.None,TimeSpan.FromSeconds(1)).Replace(@"\/","/").Replace(@"\u002F","/",StringComparison.OrdinalIgnoreCase)
                 .Replace(@"\u0026","&");
-            foreach (var src in Links(json,"""(?:^|[,{;\s])["']?(?:contentUrl|file|hls|hlsUrl|playlistUrl|streamUrl|src)["']?\s*[:=]\s*["']([^"'<>\s]{1,2048}\.m3u8(?:\?[^"'<>\s]*)?)["']"""))
+            foreach (var src in Links(json,"""(?:^|[,{;\s])["']?(?:contentUrl|file|hls|hlsUrl|playlistUrl|streamUrl|src)["']?\s*[:=]\s*["']([^"'<>\s]{1,2048}\.(?:m3u8|mpd|mp4|mov|m4v|webm|mkv|avi)(?:\?[^"'<>\s]*)?)["']"""))
                 yield return src;
         }
+    }
+
+    private static string Extension(Uri uri) => Path.GetExtension(uri.AbsolutePath).ToLowerInvariant();
+
+    private async Task<bool> IsVideoFile(Uri uri,CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get,uri);
+        request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0,63);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        using var response = await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var type = response.Content.Headers.ContentType?.MediaType ?? "";
+        if (!type.StartsWith("video/",StringComparison.OrdinalIgnoreCase) && type != "application/octet-stream") return false;
+        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        var bytes = new byte[64];
+        var length = await stream.ReadAtLeastAsync(bytes,12,false,timeout.Token).ConfigureAwait(false);
+        if (length < 12) return false;
+        return Extension(uri) switch
+        {
+            ".mp4" or ".m4v" or ".mov" => bytes.AsSpan(4,4).SequenceEqual("ftyp"u8) &&
+                !bytes.AsSpan(8,4).SequenceEqual("M4A "u8),
+            ".mkv" or ".webm" => bytes.AsSpan(0,4).SequenceEqual(new byte[] { 0x1a,0x45,0xdf,0xa3 }),
+            ".avi" => bytes.AsSpan(0,4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8,4).SequenceEqual("AVI "u8),
+            _ => false
+        };
+    }
+
+    private async Task<bool> IsDash(Uri uri,CancellationToken token)
+    {
+        var xml = await Read(uri.AbsoluteUri,token).ConfigureAwait(false);
+        try
+        {
+            using var reader = System.Xml.XmlReader.Create(new StringReader(xml),
+                new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null });
+            var root = System.Xml.Linq.XElement.Load(reader);
+            if (root.Name.LocalName != "MPD" || (string?)root.Attribute("type") == "dynamic") return false;
+            var elements = root.DescendantsAndSelf().ToArray();
+            if (elements.Any(x => x.Name.LocalName is "ContentProtection" or "Location" or "PatchLocation" or "UTCTiming")) return false;
+            var urls = elements.Where(x => x.Name.LocalName == "BaseURL").Select(x => x.Value.Trim())
+                .Concat(elements.SelectMany(x => x.Attributes()).Where(a => a.Name.LocalName is
+                    "media" or "initialization" or "sourceURL" or "href" or "index" or "base").Select(a => a.Value)).ToArray();
+            return urls.Length > 0 && urls.All(url => Uri.TryCreate(uri,url,out var target) && IsAllowedStreamHost(target.AbsoluteUri)) &&
+                elements.Any(x => x.Name.LocalName == "Representation") &&
+                elements.Any(x => (string?)x.Attribute("contentType") == "video" ||
+                    ((string?)x.Attribute("mimeType"))?.StartsWith("video/",StringComparison.Ordinal) == true);
+        }
+        catch (System.Xml.XmlException) { return false; }
     }
 
     private BestHls ValidateMedia(Uri origin,string body,BestHls? master)
@@ -116,9 +164,11 @@ public sealed class StreamImdbAdapter : IWebKildeAdapter
         {
             foreach (var src in MediaSources(cleaned,content))
             {
-                if (!Uri.TryCreate(origin,src,out var u) || !u.AbsolutePath.EndsWith(".m3u8",StringComparison.OrdinalIgnoreCase)) continue;
+                if (!Uri.TryCreate(origin,src,out var u) || Extension(u) is not
+                    (".m3u8" or ".mpd" or ".mp4" or ".m4v" or ".mov" or ".webm" or ".mkv" or ".avi")) continue;
+                if (Regex.IsMatch(u.AbsolutePath,@"(?i)(?:^|[/_.-])(trailer|preview|intro|teaser)(?:[_.-]|$)")) continue;
                 if (IsAllowedStreamHost(u.AbsoluteUri)) candidates.Add(u);
-                else reasons.Add("HLS-link på anden vært eller uden HTTPS");
+                else reasons.Add("Medielink på anden vært eller uden HTTPS");
             }
         }
         // StreamIMDB also embeds a background trailer. Its URL and scripts
@@ -142,29 +192,40 @@ public sealed class StreamImdbAdapter : IWebKildeAdapter
                 Collect(player,embedded,Clean(embedded));
                 if (candidates.Count == 0 && reasons.Count == 0)
                 {
-                    if (Regex.IsMatch(embedded,@"(?i)<iframe\b",RegexOptions.None,TimeSpan.FromSeconds(1)))
-                        reasons.Add("Filmafspilleren indlæser endnu en iframe uden direkte HLS");
+                    if (embedded.Contains("/embed/va_src.php",StringComparison.OrdinalIgnoreCase))
+                        reasons.Add("Ekstern VA-afspiller uden direkte medielink på filmsiden");
+                    else if (Regex.IsMatch(embedded,@"(?i)<iframe\b",RegexOptions.None,TimeSpan.FromSeconds(1)))
+                        reasons.Add("Filmafspilleren indlæser endnu en iframe uden direkte medielink");
                     else if (embedded.Contains(".m3u8",StringComparison.OrdinalIgnoreCase))
                         reasons.Add("Filmafspilleren nævner M3U8 i ukendt format");
-                    else reasons.Add("Filmafspilleren er hentet, men indeholder ingen direkte HLS-adresse");
+                    else reasons.Add("Filmafspilleren er hentet, men indeholder ingen direkte medieadresse");
                 }
             }
         }
-        foreach (var u in candidates.Take(8))
+        foreach (var u in candidates.OrderByDescending(x => Extension(x) == ".m3u8").Take(8))
         {
-            BestHls best;
-            try { best = await ResolvePlaylist(u,token).ConfigureAwait(false); }
+            BestHls? best = null;
+            try
+            {
+                if (Extension(u) == ".m3u8") best = await ResolvePlaylist(u,token).ConfigureAwait(false);
+                else if (Extension(u) == ".mpd")
+                {
+                    if (!await IsDash(u,token).ConfigureAwait(false)) { reasons.Add("Ingen understøttet DASH-video"); continue; }
+                }
+                else if (!await IsVideoFile(u,token).ConfigureAwait(false))
+                { reasons.Add("Ugyldigt videoformat eller filindhold"); continue; }
+            }
             catch (FormatException e) { reasons.Add(e.Message); continue; }
             catch (HttpRequestException e) when (e.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
-            { reasons.Add("HLS-link udløbet eller ikke fundet"); continue; }
+            { reasons.Add("Medielink udløbet eller ikke fundet"); continue; }
             return (StreamResolution.Ok(u.AbsoluteUri),new MediaItemInfo {
-                Provider = ProviderKey, ItemId = id, Title = title, Height = best.Height, Kbps = best.Kbps,
+                Provider = ProviderKey, ItemId = id, Title = title, Height = best?.Height ?? 0, Kbps = best?.Kbps ?? 0,
                 Year = year.Success ? int.Parse(year.Groups[1].Value) : null,
                 DirectStreamUrl = u.AbsoluteUri, UseRedirectEndpoint = false
             },best);
         }
         if (reasons.Count == 0) reasons.Add(raw.Contains(".m3u8",StringComparison.OrdinalIgnoreCase)
-            ? "M3U8 nævnt i ukendt format" : "Ingen HLS-adresse i filmsidens HTML eller afspillerdata");
+            ? "M3U8 nævnt i ukendt format" : "Ingen medieadresse i filmsidens HTML eller afspillerdata");
         return (StreamResolution.Fail(string.Join(" · ",reasons)),null,null);
     }
 

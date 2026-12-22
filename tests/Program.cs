@@ -34,6 +34,16 @@ var paper = await movieSource.Playback("8ksav-paper-tiger",default);
 Assert(paper.Best?.Height == 1080,"Movie player selected over background trailer");
 var emptyPlayer = await movieSource.Playback("empty-player",default);
 Assert(!emptyPlayer.Result.Success && emptyPlayer.Result.Error.StartsWith("Filmafspilleren er hentet"),"Trailer must not cause external iframe warning");
+foreach (var key in new[] { "mp4", "dash", "webm", "mkv", "avi", "mov", "m4v" })
+{
+    var video = await movieSource.Playback(key,default);
+    Assert(video.Result.Success && video.Best == null, "Video source " + key);
+}
+foreach (var key in new[] { "fake", "protected", "va", "denied" })
+{
+    var rejected = await movieSource.Playback(key,default);
+    Assert(!rejected.Result.Success && (key != "va" || rejected.Result.Error.Contains("VA-afspiller")), "Reject " + key);
+}
 var outsidePlayer = await movieSource.Playback("external",default);
 Assert(!outsidePlayer.Result.Success && outsidePlayer.Result.Error.Contains("Ekstern iframe"),"StreamIMDB external iframe");
 var brokenPlaylist = await movieSource.Playback("broken",default);
@@ -304,12 +314,38 @@ sealed class MoviePages : HttpMessageHandler
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
     {
         if (request.RequestUri!.Host != "streamimdb.ru") throw new Exception("Unexpected host");
+        if (request.RequestUri!.AbsolutePath.StartsWith("/files/"))
+        {
+            if (request.Headers.Range == null) throw new Exception("Missing range");
+            var ext = Path.GetExtension(request.RequestUri.AbsolutePath);
+            byte[] data = ext switch
+            {
+                ".webm" or ".mkv" => new byte[] { 0x1a,0x45,0xdf,0xa3,0,0,0,0,0,0,0,0 },
+                ".avi" => Encoding.ASCII.GetBytes("RIFF0000AVI "),
+                _ => Encoding.ASCII.GetBytes("0000ftypisom")
+            };
+            var file = new ByteArrayContent(data);
+            file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = file });
+        }
         string? body = request.RequestUri.AbsolutePath switch
         {
             "/" => "<a href='/movie/abc-example'>Film</a><a href='/movie/abc-example'>Duplicate</a><a href='/movie/clip'>Clip</a>",
             "/movie/abc-example" => "<title>Watch Example (2025) Online Free | StreamIMDB</title><video><source src='/media/master.m3u8'></video>",
             "/movie/clip" => "<video src='intro.mp4'></video><script><source src='/media/master.m3u8'></script>",
             "/movie/blocked" => null,
+            "/movie/mp4" or "/movie/webm" or "/movie/mkv" or "/movie/avi" or "/movie/mov" or "/movie/m4v" =>
+                "<video src='/files/movie." + request.RequestUri.Segments.Last() + "'></video>",
+            "/movie/fake" => "<video src='/fake.mp4'></video>",
+            "/fake.mp4" => "<html>login required</html>",
+            "/movie/denied" => "<video src='/movie/blocked.mp4'></video>",
+            "/movie/blocked.mp4" => null,
+            "/movie/va" => "<iframe id='cbMoviePlayer' data-src='/embed/movie/va'></iframe>",
+            "/embed/movie/va" => "<iframe id='pf' data-api='/embed/va_src.php?path=movie'></iframe>",
+            "/movie/dash" => "<video src='/manifest.mpd'></video>",
+            "/manifest.mpd" => "<MPD><Period><AdaptationSet contentType='video'><Representation><BaseURL>stream.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>",
+            "/movie/protected" => "<video src='/protected.mpd'></video>",
+            "/protected.mpd" => "<MPD><ContentProtection/><Representation mimeType='video/mp4'><BaseURL>stream.mp4</BaseURL></Representation></MPD>",
             "/movie/8ksav-paper-tiger" => """
                 <iframe id="cbBgTrailer" src="https://www.youtube.com/embed/example"></iframe>
                 <iframe id="cbMoviePlayer"

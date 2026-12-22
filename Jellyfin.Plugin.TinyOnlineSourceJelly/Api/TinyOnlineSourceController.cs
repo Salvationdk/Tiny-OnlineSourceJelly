@@ -46,7 +46,9 @@ public class TinyOnlineSourceController : ControllerBase
         if (adapter is StreamImdbAdapter stream)
         {
             var playback = await stream.Playback(itemId,cancellationToken).ConfigureAwait(false);
-            if (playback.Best == null) return NotFound(playback.Result.Error);
+            if (!playback.Result.Success || !stream.IsAllowedStreamHost(playback.Result.StreamUrl))
+                return NotFound(playback.Result.Error);
+            if (playback.Best == null) return Redirect(playback.Result.StreamUrl);
             return Content(playback.Best.Playlist, "application/vnd.apple.mpegurl");
         }
 

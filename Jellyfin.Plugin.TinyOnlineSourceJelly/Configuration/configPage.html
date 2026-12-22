@@ -157,7 +157,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         <select id="tsjNewProvider" is="emby-select">
                             <option value="auto">Auto-detekter</option>
                             <option value="drtv">DR TV</option>
-                            <option value="streamimdb">StreamIMDB · Film (HLS)</option>
+                            <option value="streamimdb">StreamIMDB · Film</option>
                         </select>
                     </div>
                     <div class="inputContainer" style="margin:0;">
@@ -197,8 +197,8 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     <button is="emby-button" type="button" class="raised tsj-action" data-mode="download">Gem video i bibliotek</button>
                     <div id="tsjSearchInfo" role="status"></div>
                     <details style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
-                        <summary>StreamIMDB · Film (HLS)</summary>
-                        <p>Brug forsiden eller en enkelt /movie/-adresse. Kilden søger efter HLS i videoelementer, afspillerdata og lokale afspillere på streamimdb.ru. Serier og eksterne afspillere understøttes ikke. Titler bevares, når de forlader forsiden.</p>
+                        <summary>StreamIMDB · Film</summary>
+                        <p>Brug forsiden eller en enkelt /movie/-adresse. Kilden søger efter HLS, statisk DASH og direkte MP4-, MOV-, M4V-, WebM-, MKV- og AVI-filer på streamimdb.ru. Serier og eksterne afspillere understøttes ikke. Titler bevares, når de forlader forsiden.</p>
                         <button type="button" id="tsjStreamSetup">Tilføj StreamIMDB som kilde</button>
                     </details>
                     <details id="tsjFm" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">

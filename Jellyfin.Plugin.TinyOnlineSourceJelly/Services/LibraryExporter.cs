@@ -97,9 +97,12 @@ public static partial class LibraryExporter
             onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
             cancellationToken.ThrowIfCancellationRequested();
 
-            var streamTarget = (item.Height > 0 || item.Provider == "streamimdb") && cleanBaseUrl.Length > 0
+            var streamMovie = item.Provider == "streamimdb" && cleanBaseUrl.Length > 0;
+            var hlsMovie = streamMovie && Uri.TryCreate(item.DirectStreamUrl,UriKind.Absolute,out var direct) &&
+                direct.AbsolutePath.EndsWith(".m3u8",StringComparison.OrdinalIgnoreCase);
+            var streamTarget = (item.Height > 0 || hlsMovie) && cleanBaseUrl.Length > 0
                 ? $"{cleanBaseUrl}/TinyOnlineSource/Best/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}/master.m3u8"
-                : item.UseRedirectEndpoint
+                : item.UseRedirectEndpoint || streamMovie
                 ? $"{cleanBaseUrl}/TinyOnlineSource/Play/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}"
                 : item.DirectStreamUrl;
 
