@@ -248,7 +248,7 @@ public static partial class SyncService
                 var cfg = plugin.Configuration;
                 var adapter = new DrtvAdapter();
                 var download = mode == "download";
-                var sources = cfg.Sources.Where(x => download ? sourceId == x.Id : x.Enabled).ToList();
+                var sources = cfg.Sources.Where(x => x.IsSupported() && (download ? sourceId == x.Id : x.Enabled)).ToList();
                 if (sources.Count == 0) throw new InvalidOperationException("Ingen aktiv kilde.");
                 foreach (var src in sources)
                 {

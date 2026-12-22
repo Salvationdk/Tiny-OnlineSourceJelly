@@ -111,7 +111,6 @@ public static partial class SyncService
 
     private static readonly IWebKildeAdapter[] Adapters = new IWebKildeAdapter[]
     {
-        new StreamImdbAdapter(),
         new DrtvAdapter(),
     };
 
@@ -128,7 +127,7 @@ public static partial class SyncService
                 {
                     var config = Plugin.Instance?.Configuration;
                     if (config == null || config.CatalogIntervalHours <= 0 || DateTime.UtcNow < retryAfterUtc ||
-                        (!config.Sources.Any(x => x.Enabled) && !File.Exists(Plugin.Instance!.MovieIndexPath)) || GetProgress().IsRunning) return;
+                        !config.Sources.Any(x => x.Enabled && x.IsSupported()) || GetProgress().IsRunning) return;
                     lock (TimerLock) { if (ScheduledPartialUtc.HasValue) return; }
                     if (!DateTimeOffset.TryParse(config.LastFullUtc, out var last) ||
                         last.AddHours(Math.Clamp(config.CatalogIntervalHours, 1, 8760)) > DateTimeOffset.UtcNow) return;
@@ -175,6 +174,7 @@ public static partial class SyncService
 
     public static IWebKildeAdapter? ResolveAdapter(SourceEntry source)
     {
+        if (!source.IsSupported()) return null;
         if (!string.IsNullOrWhiteSpace(source.Provider) &&
             !string.Equals(source.Provider, "auto", StringComparison.OrdinalIgnoreCase))
         {
@@ -423,13 +423,12 @@ public static partial class SyncService
             var serverBaseUrl = (config.ServerBaseUrl ?? string.Empty).Trim().TrimEnd('/');
 
             var targets = string.IsNullOrWhiteSpace(onlySourceId)
-                ? config.Sources.Where(s => s.Enabled).ToList()
+                ? config.Sources.Where(s => s.Enabled && s.IsSupported()).ToList()
                 : onlySourceId == "__pending__"
-                    ? config.Sources.Where(s => s.Enabled && !string.IsNullOrEmpty(s.SyncCycleKey)).ToList()
-                    : config.Sources.Where(s => s.Enabled && string.Equals(s.Id, onlySourceId, StringComparison.OrdinalIgnoreCase)).ToList();
+                    ? config.Sources.Where(s => s.Enabled && s.IsSupported() && !string.IsNullOrEmpty(s.SyncCycleKey)).ToList()
+                    : config.Sources.Where(s => s.Enabled && s.IsSupported() && string.Equals(s.Id, onlySourceId, StringComparison.OrdinalIgnoreCase)).ToList();
 
-            var includeMovies = string.IsNullOrWhiteSpace(onlySourceId) && File.Exists(plugin.MovieIndexPath);
-            if (targets.Count == 0 && !includeMovies)
+            if (targets.Count == 0)
             {
                 const string msg = "Ingen aktive kilder at synkronisere.";
                 UpdateProgress(p =>
@@ -607,7 +606,8 @@ public static partial class SyncService
                             ? "Synkronisering afbrudt for at beskytte eksisterende bibliotek."
                             : scraped.ErrorMessage;
                         source.InvalidCount = scraped.CatalogFailed;
-                        source.InvalidDetails = scraped.InvalidDetails.Take(50).ToList();
+                        source.AddFailureDetails(scraped.InvalidDetails);
+                        plugin.SaveConfiguration();
                         totalInvalidOverall += scraped.CatalogFailed;
                         UpdateProgress(p => p.TotalInvalid = totalInvalidOverall);
                         AddRecentError($"{source.Name}: {source.LastError}");
@@ -639,7 +639,7 @@ public static partial class SyncService
                         streamed == null ? scraped.ValidItems : new List<MediaItemInfo>(),
                         config.SeparateMoviesAndSeriesFolders,
                         config.RemoveInvalidItems,
-                        preserveUnseenPrevious: adapter is StreamImdbAdapter || scraped.IsPartial || scraped.HasUncertainErrors,
+                        preserveUnseenPrevious: scraped.IsPartial || scraped.HasUncertainErrors,
                         SharedHttp,
                         cancellationToken,
                         scraped.ValidKeys,
@@ -651,7 +651,7 @@ public static partial class SyncService
                             p.CurrentItemTitle = title;
                             p.TotalAdded = result.TotalAdded + added + (streamed?.AddedCount ?? 0);
                             p.TotalRemoved = result.TotalRemoved + removed;
-                        })).ConfigureAwait(false);
+                        }), confirmedUnavailableKeys: scraped.IsPartial ? null : scraped.ConfirmedUnavailableKeys).ConfigureAwait(false);
 
                     exported.AddedCount += streamed?.AddedCount ?? 0;
                     if (source.SyncCycleKey != scraped.CycleKey)
@@ -682,6 +682,7 @@ public static partial class SyncService
                     source.SyncProcessedIds = scraped.IsPartial ? scraped.ProcessedIds : new List<string>();
                     source.SyncValidKeys = scraped.IsPartial ? scraped.ValidKeys : new List<string>();
                     source.SyncProtectedKeys = scraped.IsPartial ? scraped.ProtectedKeys : new List<string>();
+                    source.SyncConfirmedUnavailableKeys = scraped.IsPartial ? scraped.ConfirmedUnavailableKeys : new();
                     source.SyncHadUncertainErrors = scraped.IsPartial && scraped.HasUncertainErrors;
                     source.ValidCount = scraped.ValidKeys.Count;
                     if (scraped.HasUncertainErrors)
@@ -698,7 +699,7 @@ public static partial class SyncService
                     source.AddedCount += exported.AddedCount;
                     source.RemovedCount += exported.RemovedCount;
                     source.InvalidCount = scraped.CatalogFailed;
-                    source.InvalidDetails = source.InvalidDetails.Concat(scraped.InvalidDetails).Take(50).ToList();
+                    source.AddFailureDetails(scraped.InvalidDetails);
 
                     result.TotalValid += source.ValidCount;
                     result.TotalAdded += exported.AddedCount;
@@ -746,29 +747,14 @@ public static partial class SyncService
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    source.LastError = ex.Message;
-                    AddRecentError($"{source.Name}: {ex.Message}");
+                    source.LastError = $"Synkronisering fejlede ({ex.GetType().Name}). Ingen generel oprydning." ;
+                    source.AddFailureDetails(new[] { source.LastError });
+                    AddRecentError($"{source.Name}: {source.LastError}");
                     hadAbort = true;
                     logger?.LogError(ex, "TinyOnlineSourceJelly fejl ved synkronisering af {SourceName}", source.Name);
                 }
             }
 
-            if (includeMovies)
-            {
-                UpdateProgress(p => p.Phase = "Kontrollerer 123MoviesPlay");
-                try
-                {
-                    var checkedLinks = await LatestMoviesIndex.Streams(plugin.MovieIndexPath,config.OutputDirectory,null,config.RemoveInvalidItems,cancellationToken).ConfigureAwait(false);
-                    foreach (var row in checkedLinks)
-                    {
-                        if (row.EndsWith(" · link fjernet",StringComparison.Ordinal)) { result.TotalRemoved++; changedStreams = true; }
-                        else if (row.EndsWith(" · stream klar",StringComparison.Ordinal)) result.TotalValid++;
-                        else AddRecentError("123MoviesPlay · "+row);
-                    }
-                }
-                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-                { logger?.LogWarning(ex,"Kunne ikke kontrollere 123MoviesPlay"); }
-            }
             plugin.SaveConfiguration();
 
             if (config.TriggerLibraryScan && libraryManager != null && (changedStreams || (config.UpdateNfo && result.TotalValid > 0) || result.TotalAdded > 0 || result.TotalRemoved > 0))
@@ -802,8 +788,8 @@ public static partial class SyncService
                 plugin.SaveConfiguration();
             }
 
-            if (!hadAbort && !hasPartial && config.Sources.Where(x => x.Enabled).All(x => x.SyncCycleKey.Length == 0) &&
-                (string.IsNullOrEmpty(onlySourceId) || targets.Count == config.Sources.Count(x => x.Enabled) || onlySourceId == "__pending__"))
+            if (!hadAbort && !hasPartial && config.Sources.Where(x => x.Enabled && x.IsSupported()).All(x => x.SyncCycleKey.Length == 0) &&
+                (string.IsNullOrEmpty(onlySourceId) || targets.Count == config.Sources.Count(x => x.Enabled && x.IsSupported()) || onlySourceId == "__pending__"))
             {
                 config.LastFullUtc = DateTimeOffset.UtcNow.ToString("O");
                 retryAfterUtc = DateTime.MinValue;

@@ -140,6 +140,7 @@ public class ScrapeResult
     public List<string> ValidKeys { get; set; } = new List<string>();
 
     public List<string> ProtectedKeys { get; set; } = new List<string>();
+    public List<string> ConfirmedUnavailableKeys { get; set; } = new();
 
     public bool HasUncertainErrors { get; set; }
 

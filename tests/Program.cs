@@ -13,99 +13,20 @@ static void Assert(bool condition, string message)
 // The Jellyfin page loader may interpret JavaScript interpolation as localization.
 var configPage = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "configPage.html"));
 Assert(!configPage.Contains("$" + "{", StringComparison.Ordinal), "Avoid localization tokens inside the plugin page");
-var indexPath = Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"),"index.json");
-try
+foreach (var provider in new[] { "auto", "drtv" })
 {
-    await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Example","2025","7.0",false,true)],default);
-    await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Example","","",true,false),new(2,"Example","2026","",false,true)],default);
-    var saved = await LatestMoviesIndex.ReadAsync(indexPath,default);
-    Assert(saved.Length == 2 && saved[1].Year == "2025" && saved[1].Detail && saved[1].Latest,"123Movies index merge");
-    await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Example","2025","",false,false,true)],default);
-    var refreshed = await LatestMoviesIndex.MergeAsync(indexPath,[new(2,"Example","2026","",false,true)],default,true);
-    var folder123 = Path.GetDirectoryName(indexPath)!;
-    var both = await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Series","2024","7.2",false,false,Series:true,Plot:"A & B",Genres:"Drama|Action",Episodes:[new(999,2,7,"Example & title","Plot","2026-10-01",24,"")])],default,output:folder123);
-    var seriesFile = Path.Combine(folder123,"123MoviesPlay","Serier","tmdb-1","tvshow.nfo");
-    Assert(both.Length == 3 && File.Exists(Path.Combine(folder123,"123MoviesPlay","Film","tmdb-1","movie.nfo"))
-        && System.Xml.Linq.XElement.Load(seriesFile).Elements("genre").Count()==2,"Separate 123Movies folders");
-    var batch = await LatestMoviesIndex.MergeAsync(indexPath,[new(3,"Batch","2026","",false,false)],default,output:folder123,incremental:true);
-    Assert(batch.Length==4 && File.Exists(Path.Combine(folder123,"123MoviesPlay","Film","tmdb-3","movie.nfo")),"Incremental catalog");
-    var seriesTarget = LatestMoviesIndex.Targets(both.Single(x=>x.Series),folder123,["1:2:7","1","1:2:../","2:1:3"]).Single();
-    Assert(seriesTarget.File.EndsWith(Path.Combine("Serier","tmdb-1","Season 02","S02E07.strm")) &&
-        !LatestMoviesIndex.ValidKey("1:1:0"), "Vidy episode folder and key validation");
-    var episodeXml = System.Xml.Linq.XElement.Load(Path.ChangeExtension(seriesTarget.File,".nfo"));
-    Assert(episodeXml.Element("title")?.Value=="Example & title" && episodeXml.Element("episode")?.Value=="7" &&
-        episodeXml.Element("aired")?.Value=="2026-10-01","Episode data next to stream");
-    Assert(LatestMoviesIndex.ValidPlaylist("#EXTM3U\n#EXT-X-MAP:URI=\"https://olivewave.top/init.mp4\"\n#EXTINF:7,\nhttps://olivewave.top/file.m4s\n#EXT-X-ENDLIST"),"Series segment host");
-    File.WriteAllText(seriesTarget.File,"manual");
-    Assert(LatestMoviesIndex.Targets(both.Single(x=>x.Series),folder123,null).Single().File == seriesTarget.File,"Scheduled episode lookup");
-    File.Delete(seriesTarget.File);
-    var manual = Path.Combine(folder123,"123MoviesPlay","Film","tmdb-1","movie.strm");
-    File.WriteAllText(manual,"manual");
-    var protectedRows = await LatestMoviesIndex.Streams(indexPath,folder123,null,true,default);
-    Assert(protectedRows.Length==1 && File.ReadAllText(manual)=="manual","Protect manually created stream");
-    Assert(LatestMoviesIndex.ValidPlaylist("#EXTM3U\n#EXTINF:7,\nhttps://fastlamp.top/video.m4s\n#EXT-X-ENDLIST") &&
-        !LatestMoviesIndex.ValidPlaylist("#EXTM3U\n#EXTINF:7,\nhttp://localhost/test\n#EXT-X-ENDLIST"),"Validate HLS hosts");
-    Assert(refreshed.Single(x => x.Latest).Id == 2 && refreshed.Single(x => x.Search).Id == 1 &&
-        refreshed.Single(x => x.Detail).Id == 1,"Refresh latest without deleting search history metadata");
+    Assert(new SourceEntry { Provider = provider, Url = "https://www.dr.dk/drtv" }.IsSupported(), "DR allowed");
+    Assert(!new SourceEntry { Provider = provider, Url = "https://example.org/" }.IsSupported(), "External source blocked");
 }
-finally { if (File.Exists(indexPath)) Directory.Delete(Path.GetDirectoryName(indexPath)!,true); }
-using var movieHttp = new HttpClient(new MoviePages());
-var movieSource = new StreamImdbAdapter(movieHttp);
-var movieScan = await movieSource.ScrapeItemsAsync(new SourceEntry { Url = "https://streamimdb.ru/" },movieHttp,default);
-Assert(movieScan.DiscoveredTotal == 2 && movieScan.ValidItems.Single().Height == 1080 &&
-    movieScan.ValidItems.Single().Title == "Example" && movieScan.CatalogFailed == 1, "StreamIMDB catalog and HLS");
-Assert(!movieSource.CanHandle("https://streamimdb.ru.example/movie/abc") &&
-    !movieSource.IsAllowedStreamHost("https://streamimdb.ru@localhost/film.m3u8"), "StreamIMDB origins");
-var deniedScan = await movieSource.ScrapeItemsAsync(new SourceEntry { Url = "https://streamimdb.ru/movie/blocked" },movieHttp,default);
-Assert(deniedScan.AbortExport && deniedScan.ErrorMessage.Contains("451"),"StreamIMDB preserve on 451");
-var playbackResult = await movieSource.Playback("abc-example",default);
-Assert(playbackResult.Best?.Playlist.Contains("https://streamimdb.ru/media/full.m3u8") == true,"StreamIMDB fresh playback");
-foreach (var sampleId in new[] { "config", "frame", "lazy" })
-{
-    var direct = await movieSource.Playback(sampleId,default);
-    Assert(direct.Best?.Playlist.Contains("https://streamimdb.ru/media/segment.ts") == true &&
-        direct.Best.Height == 0, "StreamIMDB direct playlist " + sampleId);
-}
-var paper = await movieSource.Playback("8ksav-paper-tiger",default);
-Assert(paper.Best?.Height == 1080,"Movie player selected over background trailer");
-var emptyPlayer = await movieSource.Playback("empty-player",default);
-Assert(!emptyPlayer.Result.Success && emptyPlayer.Result.Error.StartsWith("Filmafspilleren er hentet"),"Trailer must not cause external iframe warning");
-foreach (var key in new[] { "mp4", "dash", "webm", "mkv", "avi", "mov", "m4v" })
-{
-    var video = await movieSource.Playback(key,default);
-    Assert(video.Result.Success && video.Best == null, "Video source " + key);
-}
-foreach (var key in new[] { "fake", "protected", "va", "denied" })
-{
-    var rejected = await movieSource.Playback(key,default);
-    Assert(!rejected.Result.Success && (key != "va" || rejected.Result.Error.Contains("VA-afspiller")), "Reject " + key);
-}
-var outsidePlayer = await movieSource.Playback("external",default);
-Assert(!outsidePlayer.Result.Success && outsidePlayer.Result.Error.Contains("Ekstern iframe"),"StreamIMDB external iframe");
-var brokenPlaylist = await movieSource.Playback("broken",default);
-Assert(!brokenPlaylist.Result.Success && brokenPlaylist.Result.Error.Contains("anden vært"),"StreamIMDB reject cross-host media");
-var fm = FMoviesCatalog.Parse("""
-    <a href="/movies/proxies-2026-V1623160S/">Proxies <span>MOVIE</span></a>
-    <a href="/movies/proxies-2026-V1623160S/">Watch Movie</a>
-    <a href="https://fmovies24.click/movies/dune-2021-V438631S/"><span>2021</span><h2>Dune</h2></a>
-    <a href="/serie/438631/test/">Test <span>SERIE</span></a>
-    <a href="/movies/proxies-2026-V1623160S/play/#video-player">Play</a>
-    <a href="https://example.org/movies/other-2026-V550S/">Other</a>
-    <a data-href="/movies/advert-2026-V551S/">Advert</a>
-    <script><a href="/movies/fake-2026-V123S/">Fake</a></script>
-    <video src="https://example.org/intro.mp4"></video>
-    """);
-Assert(fm.Length == 3 && fm[0].Title == "Dune" && fm[0].Year == "2021" &&
-    fm[1].Title == "Proxies" && fm[2].Kind == "Serie", "FMovies24 index and media isolation");
-var catalogFilms = HdfCatalog.Parse("""
-    <a href="/movies/dune-part-three-F1170608S/">Dune: Part Three <span>FILME</span></a>
-    <a href="/movies/dune-part-three-F1170608S/">Watch Movie</a>
-    <a href="https://hdfmovies.com/movies/spider-man-brand-new-day-F969681S/"><img src="photo"></a>
-    <a href="https://example.org/movies/other-F550S/">Other</a>
-    <script><a href="/movies/fake-F123S/">Fake</a></script>
-    <a href="/tv/series-F123S/">TV</a>
-    """);
-Assert(catalogFilms.Length == 2 && catalogFilms[0].Title == "Dune: Part Three" && catalogFilms[1].Id == "969681", "HDF catalog parsing");
+foreach (var url in new[] { "https://dr.dk.example/", "http://dr.dk/", "https://x@dr.dk/", "https://dr.dk:444/" })
+    Assert(!new SourceEntry { Provider = "drtv", Url = url }.IsSupported(), "Reject unsafe DR source URL");
+Assert(!new SourceEntry { Provider = "legacy", Url = "https://www.dr.dk/drtv" }.IsSupported(), "Legacy provider blocked");
+Assert(!configPage.Contains("tsj123") && !configPage.Contains("tsjStreamSetup") &&
+    !configPage.Contains("tsjFm") && !configPage.Contains("tsjHdf"), "Removed external source controls");
+var logSource = new SourceEntry();
+logSource.AddFailureDetails(Enumerable.Range(1, 1200).Select(n => "Fejl " + n));
+logSource.AddFailureDetails(new[] { "Fejl 1", "Anden batch" });
+Assert(logSource.InvalidDetails.Count == 1201 && logSource.InvalidDetails[1200] == "Anden batch", "Complete failure log across batches");
 var root = Path.Combine(Path.GetTempPath(), "tiny-tests-" + Guid.NewGuid());
 Directory.CreateDirectory(root);
 try
@@ -142,6 +63,14 @@ try
     Assert(fake.Peak == 2, "Expected two concurrent workers");
     Assert(category.ValidItems.Single(x => x.ItemId == "81").IsNews == true, "Missing news membership");
     Assert(category.ValidItems.Single(x => x.ItemId == "82").IsNews == false, "Unrelated movie marked as news");
+    var removalRoot = Path.Combine(root, "explicit-removal");
+    await LibraryExporter.SyncSourceAsync(removalRoot, "", source, new(){Item("44"), Item("45"), Item("999")}, true, false, true, http, default);
+    await LibraryExporter.SyncSourceAsync(removalRoot, "", source, new(), true, true, true, http, default,
+        protectedKeys: new[]{"drtv:44"}, confirmedUnavailableKeys: new[]{"drtv:44","drtv:45"});
+    var remaining = Directory.GetFiles(removalRoot, "*.strm", SearchOption.AllDirectories);
+    Assert(remaining.Length == 2 && remaining.Any(f => f.Contains("[44]")) && remaining.Any(f => f.Contains("[999]")),
+        "Incomplete inventory: only confirmed unavailable entries removed, protected and unseen retained");
+    Directory.Delete(removalRoot, true);
     var pipelineRoot = Path.Combine(root, "overlap");
     var files = System.Threading.Channels.Channel.CreateUnbounded<MediaItemInfo>();
     var writer = LibraryExporter.SyncSourceAsync(pipelineRoot, "", source, new(), true, false, true, http, default,
@@ -243,7 +172,7 @@ try
     var diag = new SourceEntry { Url = "https://www.dr.dk/drtv/liste/diagnostics" };
     config.PartialSyncBatchSize = 2;
     var first = await adapter.ScrapeItemsAsync(diag,http,default);
-    Assert(first.IsPartial && first.CatalogFailed == 2 && first.ProtectedKeys.Count == 2 &&
+    Assert(first.IsPartial && first.CatalogFailed == 2 && first.ProtectedKeys.SequenceEqual(new[]{"drtv:92"}) &&
         first.InvalidDetails.Any(x => x.Contains("DRM-beskyttet HLS")) &&
         first.InvalidDetails.Any(x => x.Contains("tom videoliste")), "Stream failure classifications");
     diag.SyncProcessedIds = first.ProcessedIds;
@@ -258,6 +187,31 @@ try
     diag.SyncFailedIds.Clear();
     var legacy = await adapter.ScrapeItemsAsync(diag,http,default);
     Assert(legacy.CatalogUnclassified == 2 && legacy.CatalogProcessed == 4, "Unknown old outcomes should be explicit");
+    var mosaic = await adapter.ResolveStreamAsync("99",http,default);
+    Assert(!mosaic.Success && !mosaic.IsConfirmedUnavailable && mosaic.Error.Contains("DRM-beskyttet HLS")
+        && mosaic.Error.Contains("tom videoliste"), "A mixed DRM and empty result must stay protected");
+    var drmGone = await adapter.ResolveStreamAsync("100",http,default);
+    Assert(!drmGone.Success && drmGone.IsConfirmedUnavailable && drmGone.Error.Contains("404/410"),
+        "DRM-only and confirmed missing resolutions must not be exported");
+    config.PartialSyncBatchSize = 0;
+    var metadataMissing = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/metadatamissing" },http,default);
+    Assert(metadataMissing.CatalogFailed == 1 && metadataMissing.ProtectedKeys.SequenceEqual(new[] {"drtv:101"}),
+        "A metadata 404 alone must not prune a previous export");
+    var timeout = await adapter.ScrapeItemsAsync(new SourceEntry { Url = "https://www.dr.dk/drtv/liste/timeout" },http,default);
+    Assert(timeout.IsPartial && timeout.RecommendedRetryDelay > TimeSpan.Zero && timeout.ProcessedIds.Count == 0 &&
+        timeout.ErrorMessage.Contains("timeout"), "A per-item HTTP timeout must pause without advancing the checkpoint");
+    var obsolete = new SourceEntry { Url = "https://www.dr.dk/drtv/liste/obsolete" };
+    var incomplete = await adapter.ScrapeItemsAsync(obsolete,http,default);
+    Assert(!incomplete.IsPartial && incomplete.HasUncertainErrors &&
+        incomplete.CatalogWarning.Contains("Unknown list") &&
+        incomplete.CatalogWarning.Contains("HTTP 500") &&
+        incomplete.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] {"96","97"}),
+        "Obsolete lists and a later server error must not stop other lists or authorize cleanup");
+    fake.Repaired = true;
+    var repaired = await adapter.ScrapeItemsAsync(obsolete,http,default);
+    Assert(!repaired.HasUncertainErrors &&
+        repaired.ValidItems.Select(x => x.ItemId).OrderBy(x => x).SequenceEqual(new[] {"95","96","97","98"}),
+        "A new scan must recover titles when previously failed lists are repaired");
     var enriched = await adapter.ReadRegisteredAsync("777",false,http,default);
     Assert(enriched?.Metadata.Fields["mpaa"].Single() == "7 år" &&
         enriched.Metadata.Fields["genre"].Single() == "Dokumentar" && enriched.Description == "Dansk programtekst",
@@ -280,7 +234,7 @@ finally { Directory.Delete(root, true); }
 sealed class MockDr : HttpMessageHandler
 {
     public int CatalogCalls { get; private set; }
-    public bool WaitForWriter, ObservedWrite;
+    public bool WaitForWriter, ObservedWrite, Repaired;
     public TaskCompletionSource<bool> Written = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public int Peak;
     private int active;
@@ -310,6 +264,31 @@ sealed class MockDr : HttpMessageHandler
             json = """{"items":[{"id":"81","type":"movie"},{"itemId":"82","itemType":"program"}]}""";
         else if (path.EndsWith("/lists/abc") && query.Contains("page=2&"))
             json = """{"items":[{"item":{"id":"83","type":"movie"}}]}""";
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/timeout&"))
+            json = """{"items":[{"id":"102","type":"movie"}]}""";
+        else if (path.EndsWith("/items/102"))
+            throw new TaskCanceledException("Synthetic client timeout");
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/metadatamissing&"))
+            json = """{"items":[{"id":"101","type":"movie"}]}""";
+        else if (path.EndsWith("/items/101"))
+        {
+            status = HttpStatusCode.NotFound;
+            json = "{}";
+        }
+        else if (path.EndsWith("/page") && query.Contains("path=/liste/obsolete&"))
+            json = """{"sections":[{"listId":"stale"},{"listId":"temporary"},{"listId":"active"}],"items":[{"id":"96","type":"movie"}]}""";
+        else if (path.EndsWith("/lists/stale"))
+        {
+            status = Repaired ? HttpStatusCode.OK : HttpStatusCode.NotFound;
+            json = Repaired ? """{"items":[{"id":"95","type":"movie"}]}""" : """{"message":"Unknown list"}""";
+        }
+        else if (path.EndsWith("/lists/temporary"))
+        {
+            status = Repaired ? HttpStatusCode.OK : HttpStatusCode.InternalServerError;
+            json = Repaired ? """{"items":[{"id":"98","type":"movie"}]}""" : """{"message":"Internal error"}""";
+        }
+        else if (path.EndsWith("/lists/active"))
+            json = """{"items":[{"id":"97","type":"movie"}]}""";
         else if (path.EndsWith("/page") && query.Contains("path=/liste/diagnostics&"))
             json = """{"items":[{"id":"91","type":"movie"},{"id":"92","type":"movie"},{"id":"93","type":"movie"},{"id":"94","type":"movie"}]}""";
         else if (path.EndsWith("/page"))
@@ -320,9 +299,11 @@ sealed class MockDr : HttpMessageHandler
         else if (path.EndsWith("/videos"))
         {
             if (path.Contains("/44/")) status = HttpStatusCode.InternalServerError;
-            if (path.Contains("/45/")) status = HttpStatusCode.NotFound;
+            if (path.Contains("/45/") || (path.Contains("/100/") && !query.Contains("resolution=HD-1080")))
+                status = HttpStatusCode.NotFound;
             json = path.Contains("/91/") ? """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"Widevine"}]"""
-                : path.Contains("/92/") ? "[]"
+                : path.Contains("/100/") || (path.Contains("/99/") && query.Contains("resolution=HD-1080")) ? """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"PlayReady"}]"""
+                : path.Contains("/92/") || path.Contains("/99/") ? "[]"
                 : path.Contains("/93/") ? """[{"url":"https://media.dr.dk/test.mpd","format":"dash","drm":"None"}]"""
                 : path.Contains("/94/") ? """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":false}]"""
                 : """[{"url":"https://media.dr.dk/test.m3u8","format":"hls","drm":"None"}]""";
@@ -342,69 +323,5 @@ sealed class MockDr : HttpMessageHandler
             finally { lock (this) active--; }
         }
         return new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
-    }
-}
-
-sealed class MoviePages : HttpMessageHandler
-{
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
-    {
-        if (request.RequestUri!.Host != "streamimdb.ru") throw new Exception("Unexpected host");
-        if (request.RequestUri!.AbsolutePath.StartsWith("/files/"))
-        {
-            if (request.Headers.Range == null) throw new Exception("Missing range");
-            var ext = Path.GetExtension(request.RequestUri.AbsolutePath);
-            byte[] data = ext switch
-            {
-                ".webm" or ".mkv" => new byte[] { 0x1a,0x45,0xdf,0xa3,0,0,0,0,0,0,0,0 },
-                ".avi" => Encoding.ASCII.GetBytes("RIFF0000AVI "),
-                _ => Encoding.ASCII.GetBytes("0000ftypisom")
-            };
-            var file = new ByteArrayContent(data);
-            file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = file });
-        }
-        string? body = request.RequestUri.AbsolutePath switch
-        {
-            "/" => "<a href='/movie/abc-example'>Film</a><a href='/movie/abc-example'>Duplicate</a><a href='/movie/clip'>Clip</a>",
-            "/movie/abc-example" => "<title>Watch Example (2025) Online Free | StreamIMDB</title><video><source src='/media/master.m3u8'></video>",
-            "/movie/clip" => "<video src='intro.mp4'></video><script><source src='/media/master.m3u8'></script>",
-            "/movie/blocked" => null,
-            "/movie/mp4" or "/movie/webm" or "/movie/mkv" or "/movie/avi" or "/movie/mov" or "/movie/m4v" =>
-                "<video src='/files/movie." + request.RequestUri.Segments.Last() + "'></video>",
-            "/movie/fake" => "<video src='/fake.mp4'></video>",
-            "/fake.mp4" => "<html>login required</html>",
-            "/movie/denied" => "<video src='/movie/blocked.mp4'></video>",
-            "/movie/blocked.mp4" => null,
-            "/movie/va" => "<iframe id='cbMoviePlayer' data-src='/embed/movie/va'></iframe>",
-            "/embed/movie/va" => "<iframe id='pf' data-api='/embed/va_src.php?path=movie'></iframe>",
-            "/movie/dash" => "<video src='/manifest.mpd'></video>",
-            "/manifest.mpd" => "<MPD><Period><AdaptationSet contentType='video'><Representation><BaseURL>stream.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>",
-            "/movie/protected" => "<video src='/protected.mpd'></video>",
-            "/protected.mpd" => "<MPD><ContentProtection/><Representation mimeType='video/mp4'><BaseURL>stream.mp4</BaseURL></Representation></MPD>",
-            "/movie/8ksav-paper-tiger" => """
-                <iframe id="cbBgTrailer" src="https://www.youtube.com/embed/example"></iframe>
-                <iframe id="cbMoviePlayer"
-                        src=""
-                        data-src="/embed/movie/1381273"
-                        title="Paper Tiger player"></iframe>
-                """,
-            "/embed/movie/1381273" => "<video src='/media/master.m3u8'></video>",
-            "/movie/empty-player" => "<iframe id='cbBgTrailer' src='https://example.net/trailer'></iframe><iframe id='cbMoviePlayer' src='' data-src='/embed/movie/123'></iframe>",
-            "/embed/movie/123" => "<html></html>",
-            "/movie/config" => """<script type="application/json">{"contentUrl":"\/media\/full.m3u8?x=1\u0026y=2"}</script>""",
-            "/movie/frame" => "<iframe src='/embed/123'></iframe>",
-            "/embed/123" => "<video data-src='../media/full.m3u8'></video>",
-            "/movie/lazy" => "<div data-hls='/missing.m3u8'></div><div data-file='/media/full.m3u8'></div>",
-            "/missing.m3u8" => "<html>Not a playlist</html>",
-            "/movie/external" => "<iframe src='https://example.net/embed/test'></iframe>",
-            "/movie/broken" => "<video src='/broken.m3u8'></video>",
-            "/broken.m3u8" => "#EXTM3U\n#EXTINF:5,\nhttps://example.net/stream.ts\n#EXT-X-ENDLIST",
-            "/media/master.m3u8" => "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nfull.m3u8",
-            "/media/full.m3u8" => "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nsegment.ts\n#EXT-X-ENDLIST",
-            _ => throw new Exception("Unexpected path")
-        };
-        return Task.FromResult(new HttpResponseMessage(body == null ? (HttpStatusCode)451 : HttpStatusCode.OK)
-            { Content = new StringContent(body ?? "") });
     }
 }

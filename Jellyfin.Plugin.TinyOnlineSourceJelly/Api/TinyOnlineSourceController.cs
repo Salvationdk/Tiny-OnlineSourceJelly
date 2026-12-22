@@ -43,15 +43,6 @@ public class TinyOnlineSourceController : ControllerBase
             return NotFound("Ukendt adapter.");
         }
 
-        if (adapter is StreamImdbAdapter stream)
-        {
-            var playback = await stream.Playback(itemId,cancellationToken).ConfigureAwait(false);
-            if (!playback.Result.Success || !stream.IsAllowedStreamHost(playback.Result.StreamUrl))
-                return NotFound(playback.Result.Error);
-            if (playback.Best == null) return Redirect(playback.Result.StreamUrl);
-            return Content(playback.Best.Playlist, "application/vnd.apple.mpegurl");
-        }
-
         var resolution = await adapter.ResolveStreamAsync(itemId, SyncService.Http, cancellationToken).ConfigureAwait(false);
         if (!resolution.Success)
         {
@@ -111,57 +102,12 @@ public class TinyOnlineSourceController : ControllerBase
         return Ok(result);
     }
 
-    private static object Compact123(IEnumerable<LatestFilm> movies) =>
-        movies.Select(x => new { x.Id,x.Title,x.Series,x.Genres,x.Rating,x.Year,x.Search,x.Detail,x.Latest });
-
-    [HttpGet("LatestMovies")]
-    [Authorize(Policy = "RequiresElevation")]
-    public async Task<IActionResult> LatestMovies(CancellationToken token) =>
-        Ok(Compact123(await LatestMoviesIndex.ReadAsync(Plugin.Instance!.MovieIndexPath,token).ConfigureAwait(false)));
-
-    [HttpPost("LatestMovies")]
-    [Authorize(Policy = "RequiresElevation")]
-    [RequestSizeLimit(32_000_000)]
-    public async Task<IActionResult> IndexLatest([FromBody] LatestFilm[] movies,CancellationToken token,[FromQuery] bool replaceLatest = false,[FromQuery] bool batch = false)
-    {
-        if (movies.Length is 0 or > 20000) return BadRequest("Ugyldigt antal film.");
-        var plugin = Plugin.Instance!;
-        var index = await LatestMoviesIndex.MergeAsync(plugin.MovieIndexPath,movies,token,replaceLatest,
-            plugin.Configuration.OutputDirectory,plugin.Configuration.UpdateNfo,incremental:batch).ConfigureAwait(false);
-        if (batch) return Ok(new { Count = index.Length });
-        return Ok(Compact123(index));
-    }
-
-    [HttpPost("LatestMovies/Streams")]
-    [Authorize(Policy = "RequiresElevation")]
-    [RequestSizeLimit(120000)]
-    public async Task<IActionResult> MovieStreams([FromBody] Dictionary<string,string> links,CancellationToken token,[FromQuery] bool scan = true)
-    {
-        var plugin = Plugin.Instance!;
-        if (links.Count is 0 or > 100 || links.Keys.Any(k => !LatestMoviesIndex.ValidKey(k)) || links.Values.Any(x => x == null || !LatestMoviesIndex.Allowed(x)) ||
-            string.IsNullOrWhiteSpace(plugin.Configuration.OutputDirectory)) return BadRequest();
-        var rows = await LatestMoviesIndex.Streams(plugin.MovieIndexPath,plugin.Configuration.OutputDirectory,links,false,token).ConfigureAwait(false);
-        if (scan && plugin.Configuration.TriggerLibraryScan)
-            await _libraryManager.ValidateMediaLibrary(new Progress<double>(),token).ConfigureAwait(false);
-        return Ok(rows);
-    }
-
-    [HttpGet("FMoviesCatalog")]
-    [Authorize(Policy = "RequiresElevation")]
-    public async Task<IActionResult> FMovies([FromQuery] bool refresh, CancellationToken cancellationToken) =>
-        Ok(await FMoviesCatalog.ReadAsync(refresh,cancellationToken).ConfigureAwait(false));
-
-    [HttpGet("HdfCatalog")]
-    [Authorize(Policy = "RequiresElevation")]
-    public async Task<IActionResult> HdfMovies([FromQuery] bool refresh, CancellationToken cancellationToken) =>
-        Ok(await HdfCatalog.ReadAsync(refresh,cancellationToken).ConfigureAwait(false));
-
     [HttpGet("Registered")]
     [Authorize(Policy = "RequiresElevation")]
     public IActionResult Registered([FromQuery] string q)
     {
         if (string.IsNullOrWhiteSpace(q) || q.Length < 2) return BadRequest();
-        return Ok(Plugin.Instance!.Configuration.Sources.SelectMany(src =>
+        return Ok(Plugin.Instance!.Configuration.Sources.Where(src => src.IsSupported()).SelectMany(src =>
             LibraryExporter.RegisteredFiles(src).Where(f => Path.GetFileName(f.Base).Contains(q,StringComparison.OrdinalIgnoreCase))
                 .Select(f => new { Source = src.Id, f.Id, Title = Path.GetFileName(f.Base) + " · " + src.Name })).Take(50).ToList());
     }
@@ -244,6 +190,6 @@ public class TinyOnlineSourceController : ControllerBase
             return StatusCode(500, "Plugin ikke initialiseret.");
         }
 
-        return Ok(plugin.Configuration.Sources);
+        return Ok(plugin.Configuration.Sources.Where(src => src.IsSupported()));
     }
 }

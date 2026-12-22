@@ -57,7 +57,8 @@ public static partial class LibraryExporter
         IEnumerable<string>? cycleValidKeys = null,
         IEnumerable<string>? protectedKeys = null,
         Action<int, int, string, int, int>? onProgress = null,
-        System.Threading.Channels.ChannelReader<MediaItemInfo>? incoming = null)
+        System.Threading.Channels.ChannelReader<MediaItemInfo>? incoming = null,
+        IEnumerable<string>? confirmedUnavailableKeys = null)
     {
         var summary = new ExportSummary { ValidCount = validItems.Count };
         var sep = Path.DirectorySeparatorChar;
@@ -97,12 +98,11 @@ public static partial class LibraryExporter
             onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
             cancellationToken.ThrowIfCancellationRequested();
 
-            var streamMovie = item.Provider == "streamimdb" && cleanBaseUrl.Length > 0;
-            var hlsMovie = streamMovie && Uri.TryCreate(item.DirectStreamUrl,UriKind.Absolute,out var direct) &&
-                direct.AbsolutePath.EndsWith(".m3u8",StringComparison.OrdinalIgnoreCase);
-            var streamTarget = (item.Height > 0 || hlsMovie) && cleanBaseUrl.Length > 0
+            if (!string.Equals(item.Provider, "drtv", StringComparison.Ordinal))
+                throw new InvalidOperationException("Kun DR TV kan eksporteres.");
+            var streamTarget = item.Height > 0 && cleanBaseUrl.Length > 0
                 ? $"{cleanBaseUrl}/TinyOnlineSource/Best/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}/master.m3u8"
-                : item.UseRedirectEndpoint || streamMovie
+                : item.UseRedirectEndpoint
                 ? $"{cleanBaseUrl}/TinyOnlineSource/Play/{Uri.EscapeDataString(item.Provider)}/{Uri.EscapeDataString(item.ItemId)}"
                 : item.DirectStreamUrl;
 
@@ -165,11 +165,16 @@ public static partial class LibraryExporter
             onProgress?.Invoke(exportedCount, validItems.Count, item.Title, summary.AddedCount, summary.RemovedCount);
         }
 
-        if (removeInvalid && !preserveUnseenPrevious)
+        if (removeInvalid)
         {
-            var retained = current.Where(pair => activeKeysThisRun.Contains(pair.Key))
+            // In an incomplete inventory, only remove explicitly confirmed unavailable
+            // DR entries, never unseen titles. Protect shared paths and all active keys.
+            var confirmed = (confirmedUnavailableKeys ?? Enumerable.Empty<string>())
+                .Where(k => k.StartsWith("drtv:", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+            var toRemove = current.Keys.Where(k => !activeKeysThisRun.Contains(k)
+                && (!preserveUnseenPrevious || confirmed.Contains(k))).ToHashSet(StringComparer.Ordinal);
+            var retained = current.Where(pair => !toRemove.Contains(pair.Key))
                 .Select(pair => EntryPath(pair.Value)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var toRemove = current.Keys.Where(k => !activeKeysThisRun.Contains(k)).ToList();
             foreach (var remKey in toRemove)
             {
                 var path = EntryPath(current[remKey]);

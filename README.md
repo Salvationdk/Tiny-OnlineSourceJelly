@@ -14,3 +14,6 @@ Native Jellyfin-plugin (12.4.0) til at synkronisere lovlige videokilder (f.eks. 
 2. Navn: `Tiny-OnlineSourceJelly`
 3. URL: `https://raw.githubusercontent.com/Salvationdk/Tiny-OnlineSourceJelly/main/manifest.json`
 4. Installer **TinyOnlineSourceJelly** fra **Catalog** og genstart Jellyfin.
+
+## Udvikling og overdragelse
+Læs [WORK.md](WORK.md), [PLAN.md](PLAN.md) og [DECISIONS.md](DECISIONS.md). Kun DR TV er understøttet i den nye kode.

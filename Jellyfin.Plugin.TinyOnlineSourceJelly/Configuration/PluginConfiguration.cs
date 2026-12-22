@@ -62,6 +62,19 @@ public class PluginConfiguration : BasePluginConfiguration
 
 public class SourceEntry
 {
+    // Strict allowlist: retained legacy configuration is inert, including explicit provider overrides.
+    public bool IsSupported()
+    {
+        if (!string.IsNullOrWhiteSpace(Provider) &&
+            !string.Equals(Provider, "auto", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(Provider, "drtv", StringComparison.OrdinalIgnoreCase)) return false;
+        var value = (Url ?? "").Trim();
+        if (System.Text.RegularExpressions.Regex.IsMatch(value, @"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$")) return true;
+        return Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            && uri.Scheme == Uri.UriSchemeHttps && uri.Port == 443 && string.IsNullOrEmpty(uri.UserInfo)
+            && (uri.Host == "dr.dk" || uri.Host.EndsWith(".dr.dk", StringComparison.OrdinalIgnoreCase));
+    }
+
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
     public string Name { get; set; } = string.Empty;
@@ -86,6 +99,7 @@ public class SourceEntry
     public List<string> SyncValidKeys { get; set; } = new List<string>();
 
     public List<string> SyncProtectedKeys { get; set; } = new List<string>();
+    public List<string> SyncConfirmedUnavailableKeys { get; set; } = new();
 
     public List<string> SyncFilteredIds { get; set; } = new();
     public List<string> SyncFailedIds { get; set; } = new();
@@ -116,4 +130,10 @@ public class SourceEntry
     public string LastError { get; set; } = string.Empty;
 
     public List<string> InvalidDetails { get; set; } = new List<string>();
+
+    public void AddFailureDetails(IEnumerable<string> details)
+    {
+        InvalidDetails = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Distinct(
+            System.Linq.Enumerable.Concat(InvalidDetails, details), StringComparer.Ordinal));
+    }
 }

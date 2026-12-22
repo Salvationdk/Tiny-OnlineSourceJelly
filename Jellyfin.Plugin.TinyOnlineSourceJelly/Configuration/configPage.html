@@ -157,7 +157,6 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         <select id="tsjNewProvider" is="emby-select">
                             <option value="auto">Auto-detekter</option>
                             <option value="drtv">DR TV</option>
-                            <option value="streamimdb">StreamIMDB · Film</option>
                         </select>
                     </div>
                     <div class="inputContainer" style="margin:0;">
@@ -196,56 +195,6 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     <select id="tsjVideoChoice" is="emby-select" aria-label="Vælg video"></select>
                     <button is="emby-button" type="button" class="raised tsj-action" data-mode="download">Gem video i bibliotek</button>
                     <div id="tsjSearchInfo" role="status"></div>
-                    <details style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
-                        <summary>StreamIMDB · Film</summary>
-                        <p>Brug forsiden eller en enkelt /movie/-adresse. Kilden søger efter HLS, statisk DASH og direkte MP4-, MOV-, M4V-, WebM-, MKV- og AVI-filer på streamimdb.ru. Serier og eksterne afspillere understøttes ikke. Titler bevares, når de forlader forsiden.</p>
-                        <button type="button" id="tsjStreamSetup">Tilføj StreamIMDB som kilde</button>
-                    </details>
-                    <details id="tsj123" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
-                        <summary>123MoviesPlay · Filmindeks</summary>
-                        <p>Hent Latest Movies eller søg i TMDB med din egen API Read Access Token. Kun TMDB modtager din nøgle. Hold siden åben under hentning.</p>
-                        <input type="password" id="tsj123Token" autocomplete="off" placeholder="TMDB Read Access Token" aria-label="TMDB Read Access Token" />
-                        <button type="button" id="tsj123Latest">Hent alle Latest Movies</button>
-                        <input type="search" id="tsj123Remote" placeholder="Søg efter film og serier" aria-label="Søg efter nye film i TMDB" />
-                        <button type="button" id="tsj123Find">Søg og indeksér</button>
-                        <div style="margin:12px 0">
-                        <label>Fra år <input id="tsj123From" type="number" min="1870" max="2100" style="width:6em"/></label>
-                        <label>Til år <input id="tsj123To" type="number" min="1870" max="2100" style="width:6em"/></label>
-                        <select id="tsj123Type" aria-label="Medietype"><option value="both">Film og serier</option><option value="film">Film</option><option value="series">Serier</option></select>
-                        <button type="button" id="tsj123Discover">Hent årgange fra TMDB</button>
-                        <p>Alle daterede TMDB-titler i perioden kan blive hentet. Det kan omfatte film og serier, der ikke findes på 123MoviesPlay. Der kan oprettes mange tusinde NFO-filer.</p>
-                        </div>
-                        <button type="button" id="tsj123Stop" hidden>Stop</button>
-                        <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
-                        <p>Alternativt kan du vælge flere HAR-filer fra 123MoviesPlay. Browseren læser filen lokalt og gemmer metadata under 123MoviesPlay/Film og 123MoviesPlay/Serier i den valgte biblioteksmappe.</p>
-                        <label><input id="tsj123Links" type="checkbox" /> Kontrollér optagede film- og afsnitslinks og forny fungerende HLS-adresser i .strm. Adresserne kan indeholde midlertidige adgangsparametre, som bliver synlige i filerne.</label><br />
-                        <input type="file" id="tsj123File" multiple accept=".har,.json" aria-label="Vælg HAR-fil" />
-                        <button type="button" id="tsj123Import">Indeksér film</button>
-                        <div id="tsj123Message" role="status"></div>
-                        <input id="tsj123Query" type="search" placeholder="Søg på titel eller år" aria-label="Søg i 123MoviesPlay" />
-                        <select id="tsj123Filter" aria-label="Filmliste">
-                            <option value="all">Alle titler</option><option value="film">Film</option><option value="series">Serier</option><option value="search">Alle søgeresultater</option><option value="recent">Seneste søgning i denne session</option><option value="latest">Latest Movies</option><option value="detail">Åbnede titelsider</option>
-                        </select>
-                        <div id="tsj123Stats" role="status"></div>
-                        <ol id="tsj123Rows" style="max-height:28em;overflow:auto;line-height:2"></ol>
-                        <button type="button" id="tsj123More" hidden>Vis flere</button>
-                    </details>
-                    <details id="tsjFm" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
-                        <summary>FMovies24 · Film og serier</summary>
-                        <p>Forsidens titler · Ingen bekræftet HLS-stream. Korte introduktionsklip eksporteres ikke til Jellyfin.</p>
-                        <button type="button" id="tsjFmReload">Opdater oversigt</button>
-                        <input type="search" id="tsjFmSearch" placeholder="Søg blandt titler fra FMovies24" aria-label="Søg i FMovies24" />
-                        <div id="tsjFmStatus" role="status"></div>
-                        <ul id="tsjFmList" style="max-height:28em;overflow:auto;line-height:2"></ul>
-                    </details>
-                    <details id="tsjHdf" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--line)">
-                        <summary>HDFMovies · Filmoversigt</summary>
-                        <p>Titler fra HDFMovies’ forside. Afspilning er ikke verificeret. Ingen film føjes til Jellyfins afspilningsbibliotek herfra.</p>
-                        <button type="button" id="tsjHdfReload">Opdater oversigt</button>
-                        <input type="search" id="tsjHdfSearch" placeholder="Søg blandt film fra HDFMovies" aria-label="Søg i HDFMovies" />
-                        <div id="tsjHdfStatus" role="status"></div>
-                        <ul id="tsjHdfList" style="max-height:28em;overflow:auto;line-height:2"></ul>
-                    </details>
                 </div>
 <div class="box" data-view="2" hidden><div class="tone"><h2>Kategorier</h2></div><button type="button" class="raised" is="emby-button" id="tsjFetchCats">Hent DR-kategorier</button>
                         <div>Afkryds kategorier, du vil udelukke fra alle DR-kilder. Vælg Gem kategorier. Automatisk oprydning kan fjerne disse titler ved næste fulde synkronisering.</div>
@@ -460,7 +409,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         }
                         if (Object.keys(fields).some(key => fields[key] !== editing.original[key])) {
                             Object.assign(src, fields, { SyncCycleKey:"", SyncCatalogJson:"", SyncProcessedIds:[],
-                                SyncValidKeys:[], SyncProtectedKeys:[], SyncHadUncertainErrors:false, SyncCatalogWarning:"", SyncFilteredIds:[], SyncFailedIds:[], NextPartialSyncUtc:"" });
+                                SyncValidKeys:[], SyncProtectedKeys:[], SyncConfirmedUnavailableKeys:[], SyncHadUncertainErrors:false, SyncCatalogWarning:"", SyncFilteredIds:[], SyncFailedIds:[], NextPartialSyncUtc:"" });
                             await ApiClient.updatePluginConfiguration(pluginId, config);
                         }
                         currentConfig = config;
@@ -646,9 +595,17 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                     detailEl.textContent = cfg.DrtvLastLoginStatus || "";
                 }
 
+                function supportedSource(src) {
+                    const provider = String(src.Provider || "auto").toLowerCase();
+                    if (provider !== "auto" && provider !== "drtv") return false;
+                    const value = String(src.Url || "").trim();
+                    if (/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+)$/i.test(value)) return true;
+                    try { const u = new URL(value); return u.protocol === "https:" && !u.username && !u.password && (!u.port || u.port === "443") && (u.hostname === "dr.dk" || u.hostname.endsWith(".dr.dk")); } catch { return false; }
+                }
+
                 function renderSources() {
                     const container = page.querySelector("#tsjSourcesList");
-                    const sources = (currentConfig && currentConfig.Sources) || [];
+                    const sources = ((currentConfig && currentConfig.Sources) || []).filter(supportedSource);
                     el("tsjCount").textContent = sources.length;
                     if (sources.length === 0) {
                         container.innerHTML = "<p style='opacity:0.75;'>Ingen kilder tilføjet endnu.</p>";
@@ -666,7 +623,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                             if (!grouped.has(reason)) grouped.set(reason, []);
                             grouped.get(reason).push(split >= 0 ? msg.slice(0,split+(separator === " · " ? 0 : 1)) : msg);
                         }
-                        const details = issues.length ? "<details><summary>Første registrerede problemer · " + issues.length + " vist (maks. 50)</summary>" +
+                        const details = issues.length ? "<button type='button' class='tsj-err-export' data-id='" + escapeHtml(src.Id) + "'>Hent komplet fejllog</button><details><summary>Fejllog · " + issues.length + " registreret</summary>" +
                             Array.from(grouped, ([reason, entries]) => "<details><summary>" + escapeHtml(reason) + " (" + entries.length + ")</summary><ul>" +
                                 entries.map(x => "<li>" + escapeHtml(x) + "</li>").join("") + "</ul></details>").join("") + "</details>" : "";
                         const errorBox = src.LastError
@@ -727,8 +684,8 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
 
                 const excluded = () => Array.from(el("tsjCats").querySelectorAll("input:checked"), x => x.value);
                 function renderCategories(items, selected) {
-                    const paths = currentConfig.Sources.map(x => (x.Url || "").match(/\/kategorier\/([^/?#]+)/i)).filter(Boolean).map(m => m[1].toLowerCase());
-                    const found = currentConfig.Sources.flatMap(x => x.FoundCategories || []);
+                    const paths = currentConfig.Sources.filter(supportedSource).map(x => (x.Url || "").match(/\/kategorier\/([^/?#]+)/i)).filter(Boolean).map(m => m[1].toLowerCase());
+                    const found = currentConfig.Sources.filter(supportedSource).flatMap(x => x.FoundCategories || []);
                     const cats = [...new Set(["nyhederogdebat", ...items, ...paths, ...found, ...selected])].sort();
                     el("tsjCats").innerHTML = "";
                     cats.forEach(name => {
@@ -840,383 +797,6 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                 function bindEvents() {
                     if (initialized) return;
                     initialized = true;
-                    async function readHar123(file) {
-                        if (file.size < 32000000 || !file.stream) return JSON.parse(await file.text());
-                        // Stream the entries array, retaining only metadata and request matching fields.
-                        const reader=file.stream().pipeThrough(new TextDecoderStream()).getReader();
-                        let header="", started=false, depth=0, quoted=false, escaped=false, raw="";
-                        const entries=[];
-                        try {
-                            while(true) {
-                                const chunk=await reader.read();
-                                if(chunk.done) break;
-                                let text=chunk.value;
-                                if(!started) {
-                                    header+=text;
-                                    const start=/"entries"\s*:\s*\[/.exec(header);
-                                    if(!start) { header=header.slice(-128); continue; }
-                                    text=header.slice(start.index+start[0].length);
-                                    header=""; started=true;
-                                }
-                                let begin=0;
-                                for(let i=0;i<text.length;i++) {
-                                    const ch=text[i];
-                                    if(quoted) {
-                                        if(escaped) escaped=false;
-                                        else if(ch==="\\") escaped=true;
-                                        else if(ch==='"') quoted=false;
-                                    } else if(ch==='"') quoted=true;
-                                    else if(ch==="{") {
-                                        if(depth++===0) begin=i;
-                                    } else if(ch==="}" && --depth===0) {
-                                        raw+=text.slice(begin,i+1);
-                                        const entry=JSON.parse(raw);
-                                        raw="";
-                                        const url=entry.request?.url || "";
-                                        if(entry._resourceType==="document" || /^https:\/\/(?:api\.themoviedb\.org|api\.wecollege\.net|www\.vidy\.st|moon\.goldenkite\.top)\//.test(url)) {
-                                            entries.push({_resourceType:entry._resourceType,
-                                                request:{url,headers:(entry.request.headers||[]).filter(h=>/^(referer|sec-fetch-dest)$/i.test(h.name))},
-                                                response:{status:entry.response.status,content:url.startsWith("https://api.themoviedb.org/")?entry.response.content:null}});
-                                        }
-                                    } else if(ch==="]" && depth===0) return {log:{entries}};
-                                }
-                                if(depth>0) raw+=text.slice(begin);
-                            }
-                            throw new Error("Ufuldstændig HAR-fil.");
-                        } finally { await reader.cancel(); }
-                    }
-                    function links123(har) {
-                        let frame = "", source = "";
-                        const links = {};
-                        for (const e of har.log.entries) {
-                            let u;
-                            try { u = new URL(e.request.url); } catch { continue; }
-                            const header = name => (e.request.headers || []).find(h=>h.name.toLowerCase()===name)?.value || "";
-                            const player = u.origin === "https://www.vidy.st";
-                            if (e._resourceType === "document" || header("sec-fetch-dest") === "iframe") {
-                                frame = source = "";
-                                if (!player || e.response.status !== 200) continue;
-                                const film = /^\/movie\/([1-9]\d{0,8})\/?$/.exec(u.pathname);
-                                const series = /^\/tv\/([1-9]\d{0,8})\/(\d{1,3})\/([1-9]\d{0,3})\/?$/.exec(u.pathname);
-                                if (film) frame=film[1];
-                                if (series) frame=[series[1],Number(series[2]),Number(series[3])].join(":");
-                                continue;
-                            }
-                            if (!frame) continue;
-                            const ref = header("referer");
-                            if (ref && !ref.startsWith("https://www.vidy.st/")) continue;
-                            if (u.origin === "https://api.wecollege.net" && u.pathname === "/miami/sources") {
-                                const type = u.searchParams.get("mediaType");
-                                const parts = frame.split(":");
-                                source = "";
-                                if (e.response.status === 200 && u.searchParams.get("tmdbId") === parts[0] &&
-                                    (parts.length===1 ? type==="movie" : type==="tv" &&
-                                    u.searchParams.get("seasonId")===parts[1] && u.searchParams.get("episodeId")===parts[2])) source=frame;
-                            }
-                            if (source && e.response.status === 200 &&
-                                /^https:\/\/moon\.goldenkite\.top\/vd\/[A-Za-z0-9_=-]{12,256}\/index-s\d{3,4}p-v1-a1\.m3u8\?s=[A-Za-z0-9._=-]{1,256}$/.test(u.href)) {
-                                const height = url => Number(/index-s(\d+)p/.exec(url)?.[1] || 0);
-                                if (height(u.href) >= height(links[source])) links[source] = u.href;
-                            }
-                        }
-                        return links;
-                    }
-                    function add123(movies,items,kind,detailId,series=false) {
-                        const genres = {28:"Action",12:"Eventyr",16:"Animation",35:"Komedie",80:"Krimi",99:"Dokumentar",18:"Drama",10751:"Familie",14:"Fantasy",36:"Historie",27:"Gyser",10402:"Musik",9648:"Mystik",10749:"Romantik",878:"Science fiction",10770:"Tv-film",53:"Thriller",10752:"Krig",37:"Western",10759:"Action og eventyr",10762:"Børn",10763:"Nyheder",10764:"Reality",10765:"Science fiction og fantasy",10766:"Sæbeopera",10767:"Talkshow",10768:"Krig og politik"};
-                        if (!Array.isArray(items)) return;
-                        for (const item of items) {
-                            const title=series ? item?.name : item?.title;
-                            if (!Number.isSafeInteger(item?.id) || item.id < 1 || typeof title !== "string" ||
-                                !title.trim() || (item.media_type && item.media_type !== (series?"tv":"movie")) ||
-                                (detailId && detailId !== item.id)) continue;
-                            const key=(series?"tv":"movie")+item.id;
-                            const old = movies.get(key);
-                            const premiere=(series ? item.first_air_date : item.release_date) || old?.premiere || "";
-                            movies.set(key, {
-                                id:item.id, title:title.trim().slice(0,240), series, premiere,
-                                original: (series ? item.original_name : item.original_title) || "",
-                                plot:item.overview || old?.plot || "", poster:item.poster_path || old?.poster || "",
-                                language:item.original_language || "",
-                                genres:(item.genre_ids || item.genres?.map(g=>g.id) || []).map(x=>genres[x]).filter(Boolean).join("|") || old?.genres || "",
-                                year:/^\d{4}/.exec(premiere)?.[0] || "",
-                                rating:Number.isFinite(item.vote_average) ? item.vote_average.toFixed(1) : old?.rating || "",
-                                detail:kind === "detail" || !!old?.detail, latest:kind === "latest" || !!old?.latest,
-                                search:kind === "search" || !!old?.search
-                            });
-                        }
-                    }
-                    function extractMovies123(har) {
-                        const entries = har?.log?.entries;
-                        if (!Array.isArray(entries)) throw new Error("Ugyldig HAR-fil.");
-                        const movies = new Map();
-                        let source = false;
-                        const episodes=new Map();
-                        for (const entry of entries) {
-                            let url;
-                            try { url = new URL(entry.request.url); } catch { continue; }
-                            if (entry._resourceType === "document") source = url.origin === "https://123moviesplay.one" &&
-                                /^\/(movie\/|series\/|tv-shows|latest-movies|search|popular-movies|upcoming-movies|genre\/)/.test(url.pathname);
-                            if (!source || url.origin !== "https://api.themoviedb.org" || entry.response?.status !== 200) continue;
-                            const detail = /^\/3\/(?:movie|tv)\/(\d+)$/.exec(url.pathname);
-                            const season = /^\/3\/tv\/(\d+)\/season\/(\d+)$/.exec(url.pathname);
-                            const series = url.pathname.startsWith("/3/tv/") || ["/3/discover/tv","/3/trending/tv/day","/3/search/tv"].includes(url.pathname);
-                            const kind = detail ? "detail" : series ? (url.pathname === "/3/search/tv" ? "search" : "other") : url.pathname === "/3/search/movie" ? "search" :
-                                url.pathname === "/3/movie/now_playing" ? "latest" :
-                                /^\/3\/(trending\/movie\/day|movie\/(popular|upcoming)|discover\/movie)$/.test(url.pathname) ? "other" : "";
-                            if (!kind) continue;
-                            try {
-                                const content = entry.response.content;
-                                const json = content.encoding === "base64" ? new TextDecoder().decode(Uint8Array.from(atob(content.text), c => c.charCodeAt(0))) : content.text;
-                                const data = JSON.parse(json);
-                                if(season) {
-                                    const key="tv"+season[1];
-                                    if(!episodes.has(key)) episodes.set(key,new Map());
-                                    for(const ep of data.episodes || []) {
-                                        if(ep.season_number!==Number(season[2]) || !Number.isInteger(ep.episode_number) || ep.episode_number<1 || !Number.isInteger(ep.id)) continue;
-                                        episodes.get(key).set(ep.season_number+":"+ep.episode_number,{
-                                            id:ep.id,season:ep.season_number,number:ep.episode_number,title:ep.name||"",
-                                            plot:ep.overview||"",aired:ep.air_date||"",runtime:ep.runtime||0,still:ep.still_path||""
-                                        });
-                                    }
-                                    continue;
-                                }
-                                add123(movies,detail ? [data] : data?.results,kind,detail && Number(detail[1]),series);
-                            } catch { continue; }
-                        }
-                        
-                        for(const [key,items] of episodes) if(movies.has(key)) movies.get(key).episodes=Array.from(items.values());
-                        return Array.from(movies.values());
-                    }
-                    let lastSearch123 = new Set(), active123 = null, indexed123 = [], shown123 = 100, busy123 = false;
-                    function render123(reset) {
-                        if (reset) shown123 = 100;
-                        const q = el("tsj123Query").value.toLowerCase().trim();
-                        const filter = el("tsj123Filter").value;
-                        const matches = indexed123.filter(x => (filter === "all" || (filter === "recent" ? lastSearch123.has((x.series?"tv":"movie")+x.id) : x[filter])) && (x.title + " " + x.year).toLowerCase().includes(q));
-                        el("tsj123Rows").replaceChildren(...matches.slice(0,shown123).map(x => {
-                            const row = document.createElement("li");
-                            row.textContent = [x.series ? "Serie":"Film",x.title,x.year,x.genres.split("|").join(", "),x.rating && x.rating + "/10",x.latest ? "Latest Movies" : x.detail ? (x.series ? "Serieside" : "Filmside") : x.search ? "Søgeresultat" : ""].filter(Boolean).join(" · ");
-                            if (Number.isSafeInteger(x.id) && x.id>0) {
-                                const open=document.createElement("a");
-                                open.target="_blank";
-                                open.rel="noopener noreferrer";
-                                open.textContent="Åbn Vidy ↗";
-                                open.style.cssText="margin-left:12px;color:#62dff9";
-                                open.href="https://www.vidy.st/movie/"+x.id;
-                                if (x.series) {
-                                    const number=(label,min,max)=>{
-                                        const input=document.createElement("input");
-                                        input.type="number"; input.min=min; input.max=max; input.value="1";
-                                        input.style.width="4em"; input.setAttribute("aria-label",label+" "+x.title);
-                                        row.append(" "+label+" ",input); return input;
-                                    };
-                                    const season=number("Sæson",0,999), episode=number("Afsnit",1,9999);
-                                    const refresh=()=>{
-                                        if (!season.value || !episode.value || !season.checkValidity() || !episode.checkValidity()) open.removeAttribute("href");
-                                        else open.href="https://www.vidy.st/tv/"+x.id+"/"+Number(season.value)+"/"+Number(episode.value);
-                                    };
-                                    season.oninput=episode.oninput=refresh;
-                                    refresh();
-                                }
-                                row.append(open);
-                            }
-                            return row;
-                        }));
-                        el("tsj123Stats").textContent = matches.length + " af " + indexed123.length + " titler · Film " + indexed123.filter(x=>!x.series).length + " · Serier " + indexed123.filter(x=>x.series).length + " · Latest Movies " + indexed123.filter(x => x.latest).length + " · Åbnede titelsider " + indexed123.filter(x => x.detail).length + " · Søgeresultater " + indexed123.filter(x => x.search).length;
-                        el("tsj123More").hidden = matches.length <= shown123;
-                    }
-                    async function pages123(mode,signal) {
-                        const key = el("tsj123Token").value.trim();
-                        const query = el("tsj123Remote").value.trim();
-                        if (!key || (mode === "search" && !query)) throw new Error("Angiv din TMDB-nøgle og eventuel søgetekst.");
-                        const movies = new Map();
-                        const msg = el("tsj123Message");
-                        const remote = async (path,params,num) => {
-                            const url = new URL("https://api.themoviedb.org/3/" + path);
-                            url.search = new URLSearchParams(Object.assign({page:String(num),language:"en-US"},params));
-                            for (let attempt=0;attempt<3;attempt++) {
-                                await new Promise(resolve=>setTimeout(resolve,150));
-                                signal.throwIfAborted();
-                                const res = await fetch(url.href,{headers:{Authorization:"Bearer " + key},credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",signal});
-                                if (res.status===429 && attempt<2) {
-                                    const seconds=Math.max(1,Number(res.headers.get("Retry-After"))||5);
-                                    msg.textContent="TMDB beder om en pause på " + seconds + " sekunder.";
-                                    for(let n=0;n<seconds;n++){signal.throwIfAborted();await new Promise(r=>setTimeout(r,1000));}
-                                    continue;
-                                }
-                                if (!res.ok) throw new Error("TMDB HTTP " + res.status + " på side " + num);
-                                const data=await res.json();
-                                if(data.page!==num || !Array.isArray(data.results) || !Number.isInteger(data.total_pages) || data.total_pages<0 ||
-                                   (!data.results.length && num>1)) throw new Error("Ufuldstændig liste.");
-                                return data;
-                            }
-                        };
-                        const iso = day=>new Date(day*86400000).toISOString().slice(0,10);
-                        async function collect(path,params,series,start,end) {
-                            const field=series?"first_air_date":"primary_release_date";
-                            const options=Object.assign({},params);
-                            if(start!==undefined) {
-                                options[field+".gte"]=iso(start);
-                                options[field+".lte"]=iso(end);
-                            }
-                            const first=await remote(path,options,1);
-                            if(first.total_pages>500) {
-                                if(start===undefined || start>=end) throw new Error("For mange resultater. Indsnævr søgningen.");
-                                const middle=Math.floor((start+end)/2);
-                                await collect(path,params,series,middle+1,end);
-                                await collect(path,params,series,start,middle);
-                                return;
-                            }
-                            for(let n=1;n<=first.total_pages;n++){
-                                const data=n===1?first:await remote(path,options,n);
-                                add123(movies,data.results,mode,null,series);
-                                msg.textContent=(series?"Serier":"Film") + (start===undefined?"":" · "+iso(start)+" – "+iso(end)) +
-                                  " · Side "+n+" af "+first.total_pages+" · "+movies.size+" unikke titler";
-                            }
-                        }
-                        if(mode==="search"){
-                            await collect("search/movie",{query,include_adult:"false"},false);
-                            await collect("search/tv",{query,include_adult:"false"},true);
-                        } else if(mode==="latest") await collect("movie/now_playing",{},false);
-                        else {
-                            const from=Number(el("tsj123From").value),to=Number(el("tsj123To").value);
-                            if(!Number.isInteger(from)||!Number.isInteger(to)||from<1870||to>2100||from>to) throw new Error("Kontrollér årstallene.");
-                            const type=el("tsj123Type").value;
-                            for(let year=to;year>=from;year--) {
-                                const start=Date.UTC(year,0,1)/86400000,end=Date.UTC(year,11,31)/86400000;
-                                for(const series of [false,true]) {
-                                    if((series && type==="film")||(!series && type==="series")) continue;
-                                    await collect(series?"discover/tv":"discover/movie",{include_adult:"false",sort_by:"popularity.desc"},series,start,end);
-                                    signal.throwIfAborted();
-                                    const list=Array.from(movies.values());
-                                    for(let n=0;n<list.length;n+=2000) {
-                                        signal.throwIfAborted();
-                                        const batch=list.slice(n,n+2000);
-                                        msg.textContent="Gemmer " + year + " · " + Math.min(n+batch.length,list.length) + " af " + list.length;
-                                        await ApiClient.ajax({type:"POST",url:ApiClient.getUrl("TinyOnlineSource/LatestMovies",{batch:true}),contentType:"application/json",dataType:"json",data:JSON.stringify(batch)});
-                                    }
-                                    movies.clear();
-                                }
-                            }
-                        }
-                        return Array.from(movies.values());
-                    }
-                    async function update123(importFile,mode) {
-                        if (busy123) return;
-                        busy123 = true;
-                        const msg = el("tsj123Message");
-                        el("tsj123Import").disabled = true;
-                        try {
-                            const options = {type:"GET",url:ApiClient.getUrl("TinyOnlineSource/LatestMovies"),dataType:"json"};
-                            let incoming = [], links = {};
-                            if (mode) {
-                                active123 = new AbortController();
-                                el("tsj123Stop").hidden = false;
-                                msg.textContent = "Henter fra TMDB…";
-                                try { incoming = await pages123(mode,active123.signal); }
-                                catch (err) { msg.textContent = active123.signal.aborted ? "Stoppet. Allerede gemte titler er bevaret." : "Hentning afbrudt. " + err.message; return; }
-                                if (mode !== "discover" && !incoming.length) { msg.textContent = "Ingen titler fundet."; return; }
-                                el("tsj123Stop").hidden = true;
-                                if (mode !== "discover") options.url = ApiClient.getUrl("TinyOnlineSource/LatestMovies",{replaceLatest:mode === "latest"});
-                                if (mode !== "discover") Object.assign(options,{type:"POST",contentType:"application/json",data:JSON.stringify(incoming)});
-                            } else if (importFile) {
-                                const files=Array.from(el("tsj123File").files).sort((a,b)=>a.lastModified-b.lastModified);
-                                if (!files.length) { msg.textContent = "Vælg først en HAR-fil."; return; }
-                                const collected=new Map();
-                                try {
-                                    for(const file of files) {
-                                        msg.textContent = "Læser filmdata lokalt…";
-                                        const har=await readHar123(file);
-                                        const records=extractMovies123(har);
-                                        for(const item of records) {
-                                            const k=(item.series?"tv":"movie")+item.id;
-                                            const previous=collected.get(k);
-                                            collected.set(k,{...item,episodes:[...(previous?.episodes||[]),...(item.episodes||[])],detail:item.detail||!!previous?.detail,search:item.search||!!previous?.search,latest:item.latest||!!previous?.latest});
-                                        }
-                                        if(el("tsj123Links").checked) {
-                                            const found=links123(har);
-                                            Object.assign(links,found);
-                                        }
-                                    }
-                                    incoming=Array.from(collected.values());
-                                    const known = new Set(indexed123.concat(incoming).map(x=>(x.series?"tv":"movie")+x.id));
-                                    for (const k of Object.keys(links)) if(!known.has((k.includes(":")?"tv":"movie")+k.split(":")[0])) delete links[k];
-                                    if(!incoming.length && !Object.keys(links).length) { msg.textContent="Ingen filmdata eller matchende links til kendte titler."; return; }
-                                } catch { msg.textContent = "En af filerne mangler læsbare filmdata fra 123MoviesPlay."; return; }
-                                if (incoming.length) Object.assign(options,{type:"POST",contentType:"application/json",data:JSON.stringify(incoming)});
-                            }
-                            const data = await ApiClient.ajax(options);
-                            if (mode === "search") lastSearch123 = new Set(incoming.map(x => (x.series?"tv":"movie")+x.id));
-                            if (mode || importFile) {
-                                el("tsj123Filter").value = mode === "search" ? "recent" : mode === "latest" ? "latest" : "all";
-                                el("tsj123Query").value = "";
-                            }
-                            indexed123 = data.map(x => ({id:prop(x,"Id",0),series:prop(x,"Series",false),film:!prop(x,"Series",false),genres:prop(x,"Genres",""),search:prop(x,"Search",false),title:prop(x,"Title",""),year:prop(x,"Year",""),rating:prop(x,"Rating",""),latest:prop(x,"Latest",false),detail:prop(x,"Detail",false)}));
-                            msg.textContent = mode === "discover" ? "Valgte årgange gennemgået." : mode ? incoming.length + " unikke titler indekseret." : importFile ? incoming.length + " unikke titler læst fra filen." : "";
-                            render123(true);
-                            if (Object.keys(links).length) {
-                                msg.textContent += " Kontrollerer " + Object.keys(links).length + " HLS-links…";
-                                try {
-                                    const rows=[], entries=Object.entries(links);
-                                    for(let n=0;n<entries.length;n+=3){
-                                        msg.textContent="Kontrolleret "+n+" af "+entries.length+" links";
-                                        rows.push(...await ApiClient.ajax({type:"POST",url:ApiClient.getUrl("TinyOnlineSource/LatestMovies/Streams",{scan:n+3>=entries.length}),contentType:"application/json",dataType:"json",data:JSON.stringify(Object.fromEntries(entries.slice(n,n+3)))}));
-                                    }
-                                    msg.textContent = rows.join(" | ") || "Ingen matchende film.";
-                                } catch { msg.textContent = "Indeks gemt. Streamkontrol mislykkedes. Tjek biblioteksmappen."; }
-                            } else if (importFile && el("tsj123Links").checked) msg.textContent += " Ingen matchende HLS-links.";
-                        } catch { msg.textContent = "Kunne ikke læse eller gemme filmindekset."; }
-                        finally { active123 = null; el("tsj123Stop").hidden = true; busy123 = false; el("tsj123Import").disabled = false; }
-                    }
-                    el("tsj123From").value=el("tsj123To").value=String(new Date().getFullYear());
-                    el("tsj123Discover").addEventListener("click",()=>update123(false,"discover"));
-                    el("tsj123Latest").addEventListener("click", () => update123(false,"latest"));
-                    el("tsj123Find").addEventListener("click", () => update123(false,"search"));
-                    el("tsj123Stop").addEventListener("click", () => active123?.abort());
-                    el("tsj123Remote").addEventListener("keydown",event => {
-                        if (event.key === "Enter") { event.preventDefault(); update123(false,"search"); }
-                    });
-                    el("tsj123").addEventListener("toggle", () => { if (el("tsj123").open) update123(false); });
-                    el("tsj123Import").addEventListener("click", () => update123(true));
-                    el("tsj123Query").addEventListener("input", () => render123(true));
-                    el("tsj123Filter").addEventListener("change", () => render123(true));
-                    el("tsj123More").addEventListener("click", () => { shown123 += 100; render123(false); });
-                    function bindCatalog(prefix, endpoint, name) {
-                        const field = suffix => el(prefix + suffix);
-                        let movies = [], latest = "", loadingHdf = false;
-                        function filterHdf() {
-                            const query = field("Search").value.trim().toLowerCase();
-                            const filtered = movies.filter(x => x.toLowerCase().includes(query));
-                            field("List").replaceChildren(...filtered.map(title => {
-                                const li = document.createElement("li");
-                                li.textContent = title;
-                                return li;
-                            }));
-                            field("Status").textContent = filtered.length + " af " + movies.length + " titler · " + latest;
-                        }
-                        async function loadHdf(refresh) {
-                            if (loadingHdf) return;
-                            loadingHdf = true;
-                            field("Reload").disabled = true;
-                            field("Status").textContent = "Henter filmoversigt…";
-                            try {
-                                const res = await ApiClient.ajax({type:"GET", url:ApiClient.getUrl("TinyOnlineSource/" + endpoint,{refresh}), dataType:"json"});
-                                movies = prop(res,"Movies",[]).map(x => [prop(x,"Title",""),prop(x,"Year",""),prop(x,"Kind","")].filter(Boolean).join(" · ")).filter(Boolean);
-                                const date = prop(res,"Updated","");
-                                latest = prop(res,"Warning","") + (date ? " Opdateret " + new Date(date).toLocaleString("da-DK") : "");
-                            } catch { latest = "Kunne ikke hente " + name + "."; }
-                            finally {
-                                loadingHdf = false;
-                                field("Reload").disabled = false;
-                                filterHdf();
-                            }
-                        }
-                        field("").addEventListener("toggle", () => { if (field("").open) loadHdf(false); });
-                        field("Reload").addEventListener("click", () => loadHdf(true));
-                        field("Search").addEventListener("input",filterHdf);
-                    }
-                    bindCatalog("tsjFm","FMoviesCatalog","FMovies24");
-                    bindCatalog("tsjHdf","HdfCatalog","HDFMovies");
                     function view(tab) {
                         page.querySelectorAll("[data-view]").forEach(v => v.hidden = v.dataset.view !== tab);
                         page.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === tab)));
@@ -1243,16 +823,6 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                         openEditor(null);
                         el("tsjEditor").hidden = false;
                         el("tsjCancelEdit").style.display = "";
-                        el("tsjNewUrl").focus();
-                    });
-                    el("tsjStreamSetup").addEventListener("click", () => {
-                        if (savingEdit || syncBusy || syncStarting) return;
-                        view("0");
-                        el("tsjOpenAdd").click();
-                        el("tsjNewProvider").value = "streamimdb";
-                        el("tsjNewName").value = "StreamIMDB";
-                        el("tsjNewUrl").value = "https://streamimdb.ru/";
-                        el("tsjNewContentType").value = "movies";
                         el("tsjNewUrl").focus();
                     });
                     el("tsjFindVideo").addEventListener("click", async () => {
@@ -1358,35 +928,7 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
                             return;
                         }
 
-                        if (/^https:\/\/123moviesplay\.one\/latest-movies\/?(?:\?page=\d+)?$/i.test(url)) {
-                            if (editing) { el("tsjEditNotice").textContent = "Åbn 123MoviesPlay under Bibliotek. Den eksisterende kilde er uændret."; return; }
-                            view("1");
-                            el("tsj123").open = true;
-                            el("tsj123").scrollIntoView({block:"center"});
-                            return;
-                        }
-                        if (["https://fmovies24.click","https://fmovies24.click/","https://fmovies24.click/home","https://fmovies24.click/home/"].includes(url.toLowerCase())) {
-                            if (editing) { el("tsjEditNotice").textContent = "Åbn FMovies24 under Bibliotek. Den eksisterende kilde er uændret."; return; }
-                            view("1");
-                            el("tsjFm").open = true;
-                            el("tsjFm").scrollIntoView({block:"center"});
-                            return;
-                        }
-                        if (/^https:\/\/hdfmovies\.com(?:\/home-fmovies)?\/?$/i.test(url)) {
-                            if (editing) { el("tsjEditNotice").textContent = "Åbn HDFMovies under Bibliotek. Den eksisterende kilde er uændret."; return; }
-                            view("1");
-                            el("tsjHdf").open = true;
-                            el("tsjHdf").scrollIntoView({block:"center"});
-                            return;
-                        }
-                        const streamSite = /^https:\/\/streamimdb\.ru(?:\/|$)/i.test(url);
-                        if (streamSite || provider === "streamimdb") {
-                            if (!/^https:\/\/streamimdb\.ru(?:\/movie\/[a-z0-9-]{1,64})?\/?$/i.test(url) || provider === "drtv" || contentFilter === "series") {
-                                el("tsjEditNotice").textContent = "Vælg StreamIMDB eller Auto, tillad film og brug forsiden eller en /movie/-adresse.";
-                                return;
-                            }
-                            if (!name) name = "StreamIMDB";
-                        }
+                        if (!supportedSource({Url:url,Provider:provider})) { el("tsjEditNotice").textContent = "Kun DR TV-links og DR TV-id er understøttet."; return; }
                         if (!name) name = "DR TV " + (url.split(/[?#]/)[0].replace(/\/+$/, "").split("/").pop() || "Katalog").replace(/-/g," ");
                         if (editing) return saveEdit({Name:name, Url:url, Provider:provider, ContentFilter:contentFilter, MaxItems:maxItems});
                         const existing = currentConfig.Sources.find(s => s.Url === url && (s.ContentFilter || "auto") === contentFilter);
@@ -1428,6 +970,15 @@ color:var(--text);background:var(--bg);font:15px/1.5 Inter,system-ui,sans-serif;
 
                     el("tsjCancelEdit").addEventListener("click", () => openEditor(null));
                     page.querySelector("#tsjSourcesList").addEventListener("click", function (e) {
+                        const logBtn = e.target.closest(".tsj-err-export");
+                        if (logBtn) {
+                            const src = currentConfig.Sources.find(x => x.Id === logBtn.dataset.id && supportedSource(x));
+                            if (!src) return;
+                            const blob = new Blob([JSON.stringify({source:src.Name,lastSyncUtc:src.LastSyncUtc,invalidCount:src.InvalidCount,lastError:src.LastError,errors:src.InvalidDetails || []},null,2)], {type:"application/json"});
+                            const url = URL.createObjectURL(blob), a = document.createElement("a");
+                            a.href=url; a.download="drtv-fejllog.json"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+                            return;
+                        }
                         const editBtn = e.target.closest(".tsj-edit-one");
                         if (editBtn) {
                             const src = currentConfig.Sources.find(s => s.Id === editBtn.getAttribute("data-id"));
