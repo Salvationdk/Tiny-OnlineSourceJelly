@@ -128,7 +128,7 @@ public static partial class SyncService
                 {
                     var config = Plugin.Instance?.Configuration;
                     if (config == null || config.CatalogIntervalHours <= 0 || DateTime.UtcNow < retryAfterUtc ||
-                        !config.Sources.Any(x => x.Enabled) || GetProgress().IsRunning) return;
+                        (!config.Sources.Any(x => x.Enabled) && !File.Exists(Plugin.Instance!.MovieIndexPath)) || GetProgress().IsRunning) return;
                     lock (TimerLock) { if (ScheduledPartialUtc.HasValue) return; }
                     if (!DateTimeOffset.TryParse(config.LastFullUtc, out var last) ||
                         last.AddHours(Math.Clamp(config.CatalogIntervalHours, 1, 8760)) > DateTimeOffset.UtcNow) return;
@@ -428,7 +428,8 @@ public static partial class SyncService
                     ? config.Sources.Where(s => s.Enabled && !string.IsNullOrEmpty(s.SyncCycleKey)).ToList()
                     : config.Sources.Where(s => s.Enabled && string.Equals(s.Id, onlySourceId, StringComparison.OrdinalIgnoreCase)).ToList();
 
-            if (targets.Count == 0)
+            var includeMovies = string.IsNullOrWhiteSpace(onlySourceId) && File.Exists(plugin.MovieIndexPath);
+            if (targets.Count == 0 && !includeMovies)
             {
                 const string msg = "Ingen aktive kilder at synkronisere.";
                 UpdateProgress(p =>
@@ -752,6 +753,22 @@ public static partial class SyncService
                 }
             }
 
+            if (includeMovies)
+            {
+                UpdateProgress(p => p.Phase = "Kontrollerer 123MoviesPlay");
+                try
+                {
+                    var checkedLinks = await LatestMoviesIndex.Streams(plugin.MovieIndexPath,config.OutputDirectory,null,config.RemoveInvalidItems,cancellationToken).ConfigureAwait(false);
+                    foreach (var row in checkedLinks)
+                    {
+                        if (row.EndsWith(" · link fjernet",StringComparison.Ordinal)) { result.TotalRemoved++; changedStreams = true; }
+                        else if (row.EndsWith(" · stream klar",StringComparison.Ordinal)) result.TotalValid++;
+                        else AddRecentError("123MoviesPlay · "+row);
+                    }
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                { logger?.LogWarning(ex,"Kunne ikke kontrollere 123MoviesPlay"); }
+            }
             plugin.SaveConfiguration();
 
             if (config.TriggerLibraryScan && libraryManager != null && (changedStreams || (config.UpdateNfo && result.TotalValid > 0) || result.TotalAdded > 0 || result.TotalRemoved > 0))

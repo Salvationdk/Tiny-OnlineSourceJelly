@@ -22,6 +22,17 @@ try
     Assert(saved.Length == 2 && saved[1].Year == "2025" && saved[1].Detail && saved[1].Latest,"123Movies index merge");
     await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Example","2025","",false,false,true)],default);
     var refreshed = await LatestMoviesIndex.MergeAsync(indexPath,[new(2,"Example","2026","",false,true)],default,true);
+    var folder123 = Path.GetDirectoryName(indexPath)!;
+    var both = await LatestMoviesIndex.MergeAsync(indexPath,[new(1,"Series","2024","7.2",false,false,Series:true,Plot:"A & B",Genres:"Drama|Action")],default,output:folder123);
+    var seriesFile = Path.Combine(folder123,"123MoviesPlay","Serier","tmdb-1","tvshow.nfo");
+    Assert(both.Length == 3 && File.Exists(Path.Combine(folder123,"123MoviesPlay","Film","tmdb-1","movie.nfo"))
+        && System.Xml.Linq.XElement.Load(seriesFile).Elements("genre").Count()==2,"Separate 123Movies folders");
+    var manual = Path.Combine(folder123,"123MoviesPlay","Film","tmdb-1","movie.strm");
+    File.WriteAllText(manual,"manual");
+    var protectedRows = await LatestMoviesIndex.Streams(indexPath,folder123,null,true,default);
+    Assert(protectedRows.Length==1 && File.ReadAllText(manual)=="manual","Protect manually created stream");
+    Assert(LatestMoviesIndex.ValidPlaylist("#EXTM3U\n#EXTINF:7,\nhttps://fastlamp.top/video.m4s\n#EXT-X-ENDLIST") &&
+        !LatestMoviesIndex.ValidPlaylist("#EXTM3U\n#EXTINF:7,\nhttp://localhost/test\n#EXT-X-ENDLIST"),"Validate HLS hosts");
     Assert(refreshed.Single(x => x.Latest).Id == 2 && refreshed.Single(x => x.Search).Id == 1 &&
         refreshed.Single(x => x.Detail).Id == 1,"Refresh latest without deleting search history metadata");
 }

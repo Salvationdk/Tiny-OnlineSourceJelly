@@ -1,8 +1,10 @@
+using System.Xml.Linq;
 using System.Text.Json;
 
 namespace Jellyfin.Plugin.TinyOnlineSourceJelly.Adapters;
 
-public sealed record LatestFilm(int Id,string Title,string Year,string Rating,bool Detail,bool Latest,bool Search = false);
+public sealed record LatestFilm(int Id,string Title,string Year,string Rating,bool Detail,bool Latest,bool Search = false,
+    bool Series = false,string Plot = "",string Genres = "",string Poster = "",string Original = "",string Language = "",string Premiere = "");
 
 internal static class LatestMoviesIndex
 {
@@ -13,12 +15,12 @@ internal static class LatestMoviesIndex
         return JsonSerializer.Deserialize<LatestFilm[]>(await File.ReadAllTextAsync(path,token).ConfigureAwait(false)) ?? [];
     }
 
-    public static async Task<LatestFilm[]> MergeAsync(string path,LatestFilm[] incoming,CancellationToken token,bool replaceLatest = false)
+    public static async Task<LatestFilm[]> MergeAsync(string path,LatestFilm[] incoming,CancellationToken token,bool replaceLatest = false,string? output = null,bool updateNfo = true,bool cleanup = false,HashSet<(bool,int)>? removed = null)
     {
         await Gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var index = (await ReadAsync(path,token).ConfigureAwait(false)).ToDictionary(x => x.Id);
+            var index = (await ReadAsync(path,token).ConfigureAwait(false)).ToDictionary(x => (x.Series,x.Id));
             if (replaceLatest && incoming.Length > 0 && incoming.All(x => x is { Id: > 0, Latest: true } &&
                 !string.IsNullOrWhiteSpace(x.Title) && x.Title.Length <= 240 && x.Year is { Length: <= 4 } && x.Rating is { Length: <= 5 }))
                 foreach (var key in index.Keys.ToArray()) index[key] = index[key] with { Latest = false };
@@ -26,12 +28,31 @@ internal static class LatestMoviesIndex
             {
                 if (item == null || item.Id < 1 || string.IsNullOrWhiteSpace(item.Title) || item.Title.Length > 240 ||
                     item.Year is not { Length: <= 4 } || item.Rating is not { Length: <= 5 }) continue;
-                index.TryGetValue(item.Id,out var prior);
-                index[item.Id] = item with {
+                index.TryGetValue((item.Series,item.Id),out var prior);
+                index[(item.Series,item.Id)] = item with {
+                    Plot = Keep(item.Plot,prior?.Plot,6000), Genres = Keep(item.Genres,prior?.Genres,500),
+                    Poster = Keep(item.Poster,prior?.Poster,128), Original = Keep(item.Original,prior?.Original,240),
+                    Language = Keep(item.Language,prior?.Language,24), Premiere = Keep(item.Premiere,prior?.Premiere,10),
                     Search = item.Search || prior?.Search == true, Detail = item.Detail || prior?.Detail == true, Latest = item.Latest || prior?.Latest == true,
                     Year = item.Year.Length == 0 ? prior?.Year ?? "" : item.Year,
                     Rating = item.Rating.Length == 0 ? prior?.Rating ?? "" : item.Rating
                 };
+            }
+            if (cleanup && removed != null && !string.IsNullOrWhiteSpace(output))
+                foreach (var key in removed)
+                    if (index.TryGetValue(key,out var old))
+                    {
+                        Export(output,old,false,true);
+                        index.Remove(key);
+                    }
+            if (!string.IsNullOrWhiteSpace(output))
+            {
+                foreach (var folder in new[] { "Film","Serier" }) SafeFolder(output,folder);
+                foreach (var movie in index.Values)
+                {
+                    token.ThrowIfCancellationRequested();
+                    Export(output,movie,updateNfo,false);
+                }
             }
             var movies = index.Values.OrderByDescending(x => x.Year).ThenBy(x => x.Title).ToArray();
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -39,6 +60,153 @@ internal static class LatestMoviesIndex
             await File.WriteAllTextAsync(temp,JsonSerializer.Serialize(movies),token).ConfigureAwait(false);
             File.Move(temp,path,true);
             return movies;
+        }
+        finally { Gate.Release(); }
+    }
+
+    private static string Keep(string? value,string? prior,int max) =>
+        string.IsNullOrWhiteSpace(value) || value.Length > max ? prior ?? "" : value;
+
+    private static string SafeFolder(string output,params string[] parts)
+    {
+        var path = Path.GetFullPath(output);
+        foreach (var part in new[] { "123MoviesPlay" }.Concat(parts))
+        {
+            path = Path.Combine(path,part);
+            if (new DirectoryInfo(path).LinkTarget != null) throw new IOException("Symbolsk link i 123MoviesPlay.");
+            Directory.CreateDirectory(path);
+        }
+        return path;
+    }
+
+    private static void Export(string output,LatestFilm film,bool update,bool remove)
+    {
+        var dir = SafeFolder(output,film.Series ? "Serier" : "Film","tmdb-"+film.Id);
+        var path = Path.Combine(dir,film.Series ? "tvshow.nfo" : "movie.nfo");
+        var marker = "<!-- TinyOnlineSourceJelly 123MoviesPlay " + film.Id + " -->";
+        if (new FileInfo(path).LinkTarget != null) return;
+        if (File.Exists(path))
+        {
+            if (!update && !remove) return;
+            using var reader = File.OpenText(path);
+            if (reader.ReadLine() != marker) return;
+        }
+        if (remove)
+        {
+            File.Delete(path);
+            if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
+            return;
+        }
+        var root = new XElement(film.Series ? "tvshow" : "movie",
+            new XElement("uniqueid",new XAttribute("type","tmdb"),new XAttribute("default","true"),film.Id));
+        void Add(string name,string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) root.Add(new XElement(name,new string(value.Where(System.Xml.XmlConvert.IsXmlChar).ToArray())));
+        }
+        Add("title",film.Title); Add("originaltitle",film.Original); Add("plot",film.Plot);
+        Add("year",film.Year); Add("premiered",film.Premiere); Add("rating",film.Rating);
+        Add("language",film.Language);
+        foreach (var genre in (film.Genres ?? "").Split('|',StringSplitOptions.RemoveEmptyEntries)) Add("genre",genre);
+        if (System.Text.RegularExpressions.Regex.IsMatch(film.Poster ?? "",@"^/[a-zA-Z0-9_-]+\.(jpg|png|webp)$"))
+            Add("thumb","https://image.tmdb.org/t/p/w500"+film.Poster);
+        var xml = marker+"\n"+root;
+        if (File.Exists(path) && File.ReadAllText(path)==xml) return;
+        var temp = path+"."+Guid.NewGuid().ToString("N");
+        try { File.WriteAllText(temp,xml); File.Move(temp,path,true); }
+        finally { File.Delete(temp); }
+    }
+
+    private static readonly HttpClient Video = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+        { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 3_000_000 };
+    internal static bool Allowed(string url) => url.Length < 1024 && System.Text.RegularExpressions.Regex.IsMatch(url,
+        @"\Ahttps://moon\.goldenkite\.top/vd/[A-Za-z0-9_=-]{12,256}/index-s[0-9]{3,4}p-v1-a1\.m3u8\?s=[A-Za-z0-9._=-]{1,256}\z");
+
+    internal static bool ValidPlaylist(string text)
+    {
+        if (!text.StartsWith("#EXTM3U") || !text.Contains("#EXT-X-ENDLIST") || text.Contains("#EXT-X-KEY")) return false;
+        int count = 0, times = 0;
+        foreach (var line in text.Split('\n',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries))
+        {
+            if (line.StartsWith("#EXTINF:")) times++;
+            string target = line;
+            if (line.StartsWith("#EXT-X-MAP:"))
+                target = System.Text.RegularExpressions.Regex.Match(line,"URI=\"([^\"]+)\"").Groups[1].Value;
+            else if (line.StartsWith('#'))
+            {
+                if (line.Contains("URI=",StringComparison.OrdinalIgnoreCase)) return false;
+                continue;
+            }
+            else count++;
+            if (!Uri.TryCreate(target,UriKind.Absolute,out var uri) || uri.Scheme!="https" ||
+                uri.Host is not ("fastlamp.top" or "rapidbrook.top" or "trueatom.top" or "moon.goldenkite.top") ||
+                !uri.IsDefaultPort || uri.UserInfo.Length!=0 || target.Contains('\\')) return false;
+        }
+        return count > 0 && times == count;
+    }
+
+    private static async Task<int> Check(string url,CancellationToken token)
+    {
+        if (!Allowed(url)) return -1;
+        try
+        {
+            using var response = await Video.GetAsync(url,token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return (int)response.StatusCode;
+            var text = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            if (!ValidPlaylist(text)) return -2;
+            var segment = text.Split('\n',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries).First(x => !x.StartsWith('#'));
+            using var request = new HttpRequestMessage(HttpMethod.Get,segment);
+            request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0,63);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            using var part = await Video.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,timeout.Token).ConfigureAwait(false);
+            if (!part.IsSuccessStatusCode) return -3;
+            await using var stream = await part.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            var bytes = new byte[16];
+            if (await stream.ReadAtLeastAsync(bytes,8,false,timeout.Token).ConfigureAwait(false)<8) return -3;
+            return System.Text.Encoding.ASCII.GetString(bytes,4,4) is "styp" or "moof" or "sidx" or "ftyp" or "emsg" ? 200 : -3;
+        }
+        catch (Exception e) when ((e is HttpRequestException or IOException or OperationCanceledException) && !token.IsCancellationRequested) { return 0; }
+    }
+
+    internal static async Task<string[]> Streams(string path,string output,Dictionary<int,string>? links,bool cleanup,CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(output) || !File.Exists(path)) return [];
+        await Gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var results = new List<string>();
+            foreach (var film in await ReadAsync(path,token).ConfigureAwait(false))
+            {
+                if (film.Series || (links != null && !links.ContainsKey(film.Id))) continue;
+                var dir = SafeFolder(output,"Film","tmdb-"+film.Id);
+                var file = Path.Combine(dir,"movie.strm");
+                var marker = Path.Combine(dir,".tiny123");
+                if (new FileInfo(file).LinkTarget != null || new FileInfo(marker).LinkTarget != null) continue;
+                static string Stamp(string value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
+                var exists = File.Exists(file);
+                if (!exists && links == null) continue;
+                if (exists && (!File.Exists(marker) || new FileInfo(file).Length > 4096 ||
+                    File.ReadAllText(marker)!=Stamp(File.ReadAllText(file))))
+                { results.Add(film.Title+" · eksisterende fil beskyttet"); continue; }
+                var url = links == null ? File.ReadAllText(file) : links[film.Id];
+                var status = await Check(url,token).ConfigureAwait(false);
+                if (status == 200 && links != null)
+                {
+                    var temp = file+"."+Guid.NewGuid().ToString("N");
+                    try { File.WriteAllText(temp,url); File.Move(temp,file,true); }
+                    finally { File.Delete(temp); }
+                    File.WriteAllText(marker,Stamp(url));
+                }
+                else if (links == null && cleanup && status is 404 or 410)
+                {
+                    File.Delete(file); File.Delete(marker);
+                    results.Add(film.Title+" · link fjernet");
+                    continue;
+                }
+                var message = status switch { 200 => "stream klar", -1 => "ukendt linkformat", -2 => "ukendt playliste", -3 => "videosegment kunne ikke læses", 0 => "netværksfejl", _ => "HTTP "+status };
+                results.Add(film.Title+" · "+message);
+            }
+            return results.ToArray();
         }
         finally { Gate.Release(); }
     }

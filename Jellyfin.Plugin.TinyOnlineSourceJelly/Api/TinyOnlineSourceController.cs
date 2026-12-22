@@ -118,11 +118,27 @@ public class TinyOnlineSourceController : ControllerBase
 
     [HttpPost("LatestMovies")]
     [Authorize(Policy = "RequiresElevation")]
-    [RequestSizeLimit(8_000_000)]
+    [RequestSizeLimit(32_000_000)]
     public async Task<IActionResult> IndexLatest([FromBody] LatestFilm[] movies,CancellationToken token,[FromQuery] bool replaceLatest = false)
     {
         if (movies.Length is 0 or > 20000) return BadRequest("Ugyldigt antal film.");
-        return Ok(await LatestMoviesIndex.MergeAsync(Plugin.Instance!.MovieIndexPath,movies,token,replaceLatest).ConfigureAwait(false));
+        var plugin = Plugin.Instance!;
+        return Ok(await LatestMoviesIndex.MergeAsync(plugin.MovieIndexPath,movies,token,replaceLatest,
+            plugin.Configuration.OutputDirectory,plugin.Configuration.UpdateNfo).ConfigureAwait(false));
+    }
+
+    [HttpPost("LatestMovies/Streams")]
+    [Authorize(Policy = "RequiresElevation")]
+    [RequestSizeLimit(120000)]
+    public async Task<IActionResult> MovieStreams([FromBody] Dictionary<int,string> links,CancellationToken token)
+    {
+        var plugin = Plugin.Instance!;
+        if (links.Count is 0 or > 100 || links.Values.Any(x => x == null || !LatestMoviesIndex.Allowed(x)) ||
+            string.IsNullOrWhiteSpace(plugin.Configuration.OutputDirectory)) return BadRequest();
+        var rows = await LatestMoviesIndex.Streams(plugin.MovieIndexPath,plugin.Configuration.OutputDirectory,links,false,token).ConfigureAwait(false);
+        if (plugin.Configuration.TriggerLibraryScan && rows.Any(x => x.EndsWith(" · stream klar",StringComparison.Ordinal)))
+            await _libraryManager.ValidateMediaLibrary(new Progress<double>(),token).ConfigureAwait(false);
+        return Ok(rows);
     }
 
     [HttpGet("FMoviesCatalog")]
